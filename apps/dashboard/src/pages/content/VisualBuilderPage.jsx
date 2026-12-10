@@ -1279,7 +1279,7 @@ function ConnectedSourceWorkspace({
     const hidden = target && elementVisibility[target.id]?.hidden === true;
     const hiddenElements = Object.entries(elementVisibility).filter(([, setting]) => setting?.hidden === true);
     return (
-      <div className="m-4 grid gap-3 rounded-xl border border-slate-800 p-3 text-xs text-slate-300">
+      <div className="m-4 grid min-w-0 grid-cols-[minmax(0,1fr)] gap-3 rounded-xl border border-slate-800 p-3 text-xs text-slate-300">
         <h2 className="font-semibold text-white">Element visibility</h2>
         <Button size="xs" variant="secondary" disabled={frameLoading || !visibilityReady}
           onClick={() => {
@@ -1292,15 +1292,15 @@ function ConnectedSourceWorkspace({
         </Button>
         {pickingVisibility && <p role="status">Click the area you want to hide in the canvas.</p>}
         {target && (
-          <div className="flex items-center gap-2">
+          <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-2">
             <select aria-label="Element or containing area" value={target.id}
-              className="min-w-0 flex-1 rounded border border-slate-800 bg-[#0b1120] p-2"
+              className="w-full min-w-0 truncate rounded border border-slate-800 bg-[#0b1120] p-2"
               onChange={(event) => setVisibilityTargetId(event.target.value)}>
               {visibilityTargets.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
             </select>
             <Button size="xs" variant="secondary" disabled={!visibilityReady}
               onClick={() => saveElementVisibility(target, !hidden)}>
-              {hidden ? "Unhide" : "Hide"}
+              {hidden ? "Unhide selected area" : "Hide selected area"}
             </Button>
           </div>
         )}
@@ -1308,7 +1308,7 @@ function ConnectedSourceWorkspace({
         {hiddenElements.map(([id, { label }]) => (
           <div key={id} className="flex items-center justify-between gap-2">
             <span className="min-w-0 truncate" title={label}>{label}</span>
-            <Button size="xs" variant="secondary" disabled={!visibilityReady}
+            <Button size="xs" variant="secondary" className="shrink-0" disabled={!visibilityReady}
               aria-label={`Unhide ${label}`} onClick={() => saveElementVisibility({ id, label }, false)}>
               Unhide
             </Button>
