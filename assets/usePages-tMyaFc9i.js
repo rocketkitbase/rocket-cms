@@ -1,0 +1,1 @@
+import{k as e}from"./index-DlzQB58b.js";function t(){return e()}export{t};
