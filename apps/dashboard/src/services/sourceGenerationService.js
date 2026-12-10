@@ -187,7 +187,7 @@ function renderTree(tree){var content=document.getElementById('rcms-content');va
 renderTree(activeTree);
 var currentMode=responsiveMode();
 window.addEventListener('resize',function(){var nextMode=responsiveMode();if(nextMode!==currentMode){currentMode=nextMode;renderTree(activeTree)}});
-if(data.websiteId&&data.pageKey){var key=String(data.pageKey).split('/').map(encodeURIComponent).join('/');var url='https://react-cms-pro-default-rtdb.firebaseio.com/content/'+encodeURIComponent(data.websiteId)+'/sync/published/pages/'+key+'.json';fetch(url,{cache:'no-store'}).then(function(response){if(!response.ok)throw new Error('Published content unavailable');return response.json()}).then(function(page){if(page&&page.tree){activeTree=page.tree;renderTree(activeTree);if(page.title)document.title=page.title}}).catch(function(){})}
+if(data.websiteId&&data.pageKey){var key=String(data.pageKey).split('/').map(encodeURIComponent).join('/');var url='https://react-cms-pro-default-rtdb.firebaseio.com/content/'+encodeURIComponent(data.websiteId)+'/sync/published/pages/'+key+'.json';fetch(url,{cache:'no-store'}).then(function(response){if(!response.ok)throw new Error('Published content unavailable');return response.json()}).then(function(page){if(!page||page.deleted)return;if(page.tree){activeTree=page.tree;renderTree(activeTree)}var title=page.seo?.metaTitle||page.title;if(title)document.title=title}).catch(function(){})}
 function resolvePublishedShellLinks(target,routes){
 var entries=Object.values(routes||{}).filter(function(route){return route&&route.published!==false&&route.path});
 function normalized(value){return String(value||'').toLowerCase().replace(/[^a-z0-9]/g,'')}

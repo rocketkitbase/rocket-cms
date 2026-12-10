@@ -162,11 +162,15 @@ describe("connected source providers", () => {
     const pending = () => document.documentElement.hasAttribute("data-reactcms-page-pending");
     Object.defineProperty(document, "fonts", { value: { ready: new Promise(() => {}) } });
     const regionId = "__rcms_auto__" + encodeURIComponent("#message");
+    let courseTitle = "BrandX | Monkey Tribe";
+    let refreshPublished;
+    window.setInterval = (callback) => { refreshPublished = callback; };
     window.fetch = vi.fn(async (url) => ({
       ok: !url.endsWith("/failed.json"),
       status: url.endsWith("/failed.json") ? 503 : 200,
       json: async () => url.endsWith("/routes.json") ? {} : {
-        regions: { [regionId]: url.endsWith("/brandx.json") ? "Published BrandX" : "Published About" }
+        regions: { [regionId]: url.endsWith("/brandx.json") ? "Published BrandX" : "Published About" },
+        seo: { metaTitle: url.endsWith("/brandx.json") ? courseTitle : "About | Monkey Tribe" }
       }
     }));
     window.console.error = vi.fn();
@@ -179,12 +183,19 @@ describe("connected source providers", () => {
       expect(window.getComputedStyle(root).visibility).toBe("hidden");
       await vi.waitFor(() => expect(pending()).toBe(false));
       expect(root.textContent).toBe("Published BrandX");
+      expect(document.title).toBe(courseTitle);
+      document.title = "Application default";
+      await vi.waitFor(() => expect(document.title).toBe(courseTitle));
+      courseTitle = "Tribe Signature | Monkey Tribe";
+      await refreshPublished();
+      expect(document.title).toBe(courseTitle);
 
       window.history.pushState({}, "", "/about");
       root.innerHTML = '<h1 id="message">Old About</h1>';
       expect(pending()).toBe(true);
       await vi.waitFor(() => expect(pending()).toBe(false));
       expect(root.textContent).toBe("Published About");
+      expect(document.title).toBe("About | Monkey Tribe");
 
       window.history.pushState({}, "", "/failed");
       await vi.waitFor(() => expect(root.querySelector('[role="alert"]')?.textContent).toContain("Try again"));

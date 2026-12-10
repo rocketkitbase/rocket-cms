@@ -140,7 +140,7 @@ export function createPageDeletionUpdates(websiteId, pageId, page, deletedAt = D
 }
 
 export const pageService = {
-  async updatePageDetails(websiteId, pageId, locale, { title, slug }) {
+  async updatePageDetails(websiteId, pageId, locale, { title, slug, metaTitle }) {
     const pages = await this.getAll(websiteId);
     const page = pages.find(({ id }) => id === pageId);
     if (!page) throw new Error("Page not found.");
@@ -197,6 +197,23 @@ export const pageService = {
             ? document : { ...document, id: newKey, slug: newKey };
         }
       });
+    }
+    if (typeof metaTitle === "string") {
+      const browserTitle = metaTitle.trim();
+      updates[`${pagePath}/locales/${locale}/seo/metaTitle`] = browserTitle;
+      if (locale === "en" || !page.seo?.metaTitle) {
+        updates[`${pagePath}/seo/metaTitle`] = browserTitle;
+        for (const path of [
+          paths.contentDraft(websiteId, newKey),
+          ...(page.status === "published" ? [paths.contentPublished(websiteId, newKey)] : [])
+        ]) {
+          if (updates[path]) {
+            updates[path].seo = { ...updates[path].seo, metaTitle: browserTitle };
+          } else {
+            updates[`${path}/seo/metaTitle`] = browserTitle;
+          }
+        }
+      }
     }
     await update(ref(database), updates);
   },

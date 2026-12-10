@@ -24,6 +24,19 @@ import {
 import { get, ref, update } from "firebase/database";
 
 describe("page details", () => {
+  it("writes a browser title without replacing published content", async () => {
+    vi.mocked(get).mockResolvedValue({
+      exists: () => true,
+      val: () => ({ page: { title: "Home", route: "/", routeId: "home", status: "published" } })
+    });
+    await pageService.updatePageDetails("site", "page", "en", { title: "Home", slug: "home", metaTitle: " Monkey Tribe Academy " });
+    expect(update).toHaveBeenLastCalledWith(undefined, expect.objectContaining({
+      "pages/site/page/locales/en/seo/metaTitle": "Monkey Tribe Academy",
+      "content/site/sync/draft/pages/home/seo/metaTitle": "Monkey Tribe Academy",
+      "content/site/sync/published/pages/home/seo/metaTitle": "Monkey Tribe Academy"
+    }));
+  });
+
   it("publishes the renamed URL under a separate key from source route discovery", async () => {
     await pageService.markPublished("site", "page", "brandx", {
       sourceRoute: "/brandx",

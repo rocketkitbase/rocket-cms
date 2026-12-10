@@ -478,6 +478,7 @@ export const visualBuilderService = {
       id: pageKey,
       title,
       slug,
+      seo: safeSeo,
       [NATIVE_PAGE_TREE_FIELD]: safeTree,
       regions: {
         ...regions,

@@ -151,6 +151,7 @@ export function installAutomaticEditing(options = {}) {
       ? url.href.replaceAll(",", "%2C")
       : "";
     slide.toggleAttribute("data-rocket-mobile-image", Boolean(src));
+    slide.toggleAttribute("data-rocket-mobile-fit", !src);
     const picture = image.parentElement;
     if (picture.matches("picture")) {
       let source = picture.querySelector("source[data-rocket-mobile-source]");
@@ -356,7 +357,9 @@ export function installAutomaticEditing(options = {}) {
     }
     const carouselHidden = settings.all?.hidden === true || visibleOrder.length === 0;
     carousel.toggleAttribute("data-rocket-carousel-hidden", carouselHidden);
-    if (!wanted.size && !Object.keys(settings).length && visibleOrder.length === order.length && !editing) {
+    const managesCarousel = wanted.size > 0 || Object.keys(settings).length > 0 || visibleOrder.length !== order.length || editing;
+    carousel.toggleAttribute("data-rocket-managed-carousel", managesCarousel);
+    if (!managesCarousel) {
       carouselOrder.forEach(({ slide, dot }) => {
         slide.style.removeProperty("opacity");
         slide.style.removeProperty("visibility");
@@ -866,7 +869,19 @@ export function installAutomaticEditing(options = {}) {
     if (started) return;
     started = true;
     const mobileBannerStyle = document.createElement("style");
-    mobileBannerStyle.textContent = '@media(max-width:720px){.home-carousel__slide[data-rocket-slide]:not([data-rocket-mobile-image]) img{object-fit:contain!important;object-position:center!important;transform:none!important}.home-carousel__slide[data-rocket-mobile-image] img{object-fit:cover;transform:none!important}}';
+    const fittedSlide = ".home-carousel__slide[data-rocket-mobile-fit]";
+    const nativeFit = ".home-carousel:not([data-rocket-managed-carousel]):has(" + fittedSlide + ".is-active)";
+    const managedFit = ".home-carousel[data-rocket-managed-carousel]:has(" + fittedSlide + "[aria-hidden=false])";
+    const fittedCarousel = ":is(" + nativeFit + "," + managedFit + ")";
+    const activeFit = ":is(" + nativeFit + " " + fittedSlide + ".is-active," + managedFit + " " + fittedSlide + "[aria-hidden=false])";
+    mobileBannerStyle.textContent = "@media(max-width:720px){"
+      + fittedCarousel + "," + fittedCarousel + " .home-carousel__slides{height:auto!important;min-height:0!important;max-height:none!important;aspect-ratio:auto!important}"
+      + fittedCarousel + " .home-carousel__slides," + activeFit + "{position:relative!important;inset:auto!important}"
+      + nativeFit + " .home-carousel__slide:not(.is-active)," + managedFit + " .home-carousel__slide[aria-hidden=true]{position:absolute!important}"
+      + activeFit + "," + activeFit + " picture," + activeFit + " img{display:block!important;width:100%!important;height:auto!important;min-height:0!important;max-height:none!important;aspect-ratio:auto!important}"
+      + activeFit + " picture," + activeFit + " img{position:static!important;transform:none!important}"
+      + activeFit + " img{object-fit:contain!important;object-position:center!important}"
+      + ".home-carousel__slide[data-rocket-mobile-image] img{object-fit:cover;transform:none!important}}";
     document.head.appendChild(mobileBannerStyle);
     const carouselVisibilityStyle = document.createElement("style");
     carouselVisibilityStyle.textContent = "[" + hiddenAttribute + "],.home-carousel[data-rocket-carousel-hidden],html[data-rocket-hide-all-banners] .home-carousel{display:none!important}";

@@ -533,6 +533,8 @@ const LIVE_STYLE_BRIDGE = "data-reactcms-published-section-styles";
 const LIVE_TYPOGRAPHY_BRIDGE = "data-reactcms-runtime-style-v2";
 let activePageKey = "";
 let publishedSignature = "";
+let publishedBrowserTitle = "";
+let originalBrowserTitle = document.title;
 let publishedRegions = {};
 let runtimeTypographyTree = null;
 let navigationVersion = 0;
@@ -687,6 +689,22 @@ function pageRegions(page) {
   return Object.fromEntries(
     Object.entries(raw).map(([regionId, value]) => [decodeFirebaseKey(regionId), value])
   );
+}
+
+function applyPublishedBrowserTitle() {
+  if (publishedBrowserTitle && document.title !== publishedBrowserTitle) document.title = publishedBrowserTitle;
+}
+
+function setPublishedBrowserTitle(page) {
+  const previous = publishedBrowserTitle;
+  publishedBrowserTitle = typeof page?.seo?.metaTitle === "string" ? page.seo.metaTitle.trim() : "";
+  if (document.title !== previous) originalBrowserTitle = document.title;
+  if (!publishedBrowserTitle && previous && document.title === previous) document.title = originalBrowserTitle;
+  applyPublishedBrowserTitle();
+}
+
+function publishedPageSignature(pageKey, page) {
+  return pageKey + ":" + JSON.stringify([page?.regions || {}, page?.seo?.metaTitle || ""]);
 }
 
 function sectionStyleValue(value) {
@@ -916,6 +934,7 @@ function discoverSectionElements() {
 function hydratePublishedPage(pageKey, page) {
   if (page?.deleted === true) return;
   activePageKey = pageKey;
+  setPublishedBrowserTitle(page);
   publishedRegions = pageRegions(page);
   preloadPublishedRegions(pageKey, publishedRegions);
   automaticEditing.applyRegions(publishedRegions);
@@ -932,7 +951,7 @@ async function refreshPublishedPage() {
   try {
     const page = await fetchPublishedPage(pageKey);
     if (version !== navigationVersion) return;
-    const nextSignature = pageKey + ":" + JSON.stringify(page?.regions || {});
+    const nextSignature = publishedPageSignature(pageKey, page);
     if (nextSignature === publishedSignature) return;
     publishedSignature = nextSignature;
     if (pageKey !== activePageKey) liveRegionElements.clear();
@@ -947,7 +966,7 @@ async function finishPublishedLoad(pageKey, page, version) {
   // Let a route's scheduled render commit before applying its published values.
   await new Promise((resolve) => window.requestAnimationFrame(resolve));
   if (version !== navigationVersion) return;
-  publishedSignature = pageKey + ":" + JSON.stringify(page?.regions || {});
+  publishedSignature = publishedPageSignature(pageKey, page);
   hydratePublishedPage(pageKey, page);
   await new Promise((resolve) => window.requestAnimationFrame(resolve));
   if (version !== navigationVersion) return;
@@ -970,6 +989,7 @@ function watchRouteNavigation() {
     if (pageKey === lastKey) return;
     lastKey = pageKey;
     const version = ++navigationVersion;
+    setPublishedBrowserTitle(null);
     loadingPage = true;
     setPagePending(true);
     if (redirectPublishedSourceRoute()) return;
@@ -1008,6 +1028,11 @@ function watchRouteNavigation() {
 }
 
 function watchPublishedPage() {
+  if (document.head) {
+    new MutationObserver(applyPublishedBrowserTitle).observe(document.head, {
+      childList: true, subtree: true, characterData: true
+    });
+  }
   document.addEventListener("click", (event) => {
     if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     const anchor = event.target.closest?.("a[href]");

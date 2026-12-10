@@ -14,6 +14,20 @@ function setup(html, options = {}) {
   return { bridge, window: dom.window, document: dom.window.document };
 }
 describe("automatic connected website editing", () => {
+  it("fits an original slide on mobile until a dedicated mobile image is supplied", () => {
+    const { bridge, document } = setup(
+      '<section class="home-carousel"><div class="home-carousel__slides"><div class="home-carousel__slide is-active"><picture><img src="/desktop.webp"></picture></div></div><div class="home-carousel__dots"><button></button></div></section>'
+    );
+    const slide = document.querySelector(".home-carousel__slide");
+    expect(slide.hasAttribute("data-rocket-mobile-fit")).toBe(true);
+    expect(document.querySelector(".home-carousel").hasAttribute("data-rocket-managed-carousel")).toBe(false);
+    bridge.applyRegions({ __rcms_auto__carousel_settings: { "original-0": { mobileImage: "/mobile.webp" } } });
+    expect(slide.hasAttribute("data-rocket-mobile-fit")).toBe(false);
+    expect(slide.querySelector("source").srcset).toBe("https://example.com/mobile.webp");
+    bridge.applyRegions({});
+    expect(slide.hasAttribute("data-rocket-mobile-fit")).toBe(true);
+    expect(slide.querySelector("source")).toBeNull();
+  });
   it("edits a course card label and inline icon independently", async () => {
     const { bridge, window, document } = setup(
       '<article class="course-card"><div class="course-card__icon"><svg viewBox="0 0 24 24"><path d="M0 0h12"/></svg></div><div class="course-card__label">PromptX</div><h3>AI Prompt Engineering</h3></article>',

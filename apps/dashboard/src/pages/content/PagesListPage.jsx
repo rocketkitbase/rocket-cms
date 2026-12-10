@@ -46,6 +46,7 @@ export function PagesListPage() {
       route,
       imported: page.isImported || page.source === "imported",
       title: page.locales?.[activeLocale]?.title || page.title || "",
+      metaTitle: page.locales?.[activeLocale]?.seo?.metaTitle ?? page.seo?.metaTitle ?? "",
       slug: route === "/" ? "home" : route.replace(/^\/+/, "")
     });
   };
@@ -56,7 +57,10 @@ export function PagesListPage() {
     setSavingDetails(true);
     setDetailsError("");
     try {
-      await pageService.updatePageDetails(websiteId, pageDetails.id, activeLocale || "en", pageDetails);
+      await pageService.updatePageDetails(websiteId, pageDetails.id, activeLocale || "en", {
+        ...pageDetails,
+        metaTitle: pageDetails.metaTitleEdited ? pageDetails.metaTitle : undefined
+      });
       setPageDetails(null);
       await fetchPages(websiteId);
     } catch (error) {
@@ -420,8 +424,8 @@ export function PagesListPage() {
                     <button
                       onClick={() => openPageDetails(page)}
                       className="p-1.5 rounded-lg hover:bg-blue-500/10 text-admin-secondary hover:text-blue-400 transition-colors cursor-pointer"
-                      title={`Edit name and URL for ${displayTitle}`}
-                      aria-label={`Edit name and URL for ${displayTitle}`}
+                      title={`Edit page details for ${displayTitle}`}
+                      aria-label={`Edit page details for ${displayTitle}`}
                     >
                       <Settings className="w-4 h-4" />
                     </button>
@@ -451,11 +455,14 @@ export function PagesListPage() {
         </Table>
       )}
 
-      <Modal isOpen={Boolean(pageDetails)} onClose={() => { if (!savingDetails) setPageDetails(null); }} title="Edit name and URL">
+      <Modal isOpen={Boolean(pageDetails)} onClose={() => { if (!savingDetails) setPageDetails(null); }} title="Edit page details">
         {pageDetails && (
           <form onSubmit={savePageDetails} className="space-y-4">
             <Input label="Page name" value={pageDetails.title} onChange={(event) =>
               setPageDetails({ ...pageDetails, title: event.target.value })} required autoFocus disabled={savingDetails} />
+            <Input label="Browser title" value={pageDetails.metaTitle} onChange={(event) =>
+              setPageDetails({ ...pageDetails, metaTitle: event.target.value, metaTitleEdited: true })} disabled={savingDetails} />
+            <p className="text-xs text-admin-secondary">This title appears in the browser tab. Leave it blank to use the website’s default title.</p>
             <Input label="URL path" value={pageDetails.route === "/" ? "/" : pageDetails.slug} onChange={(event) =>
               setPageDetails({ ...pageDetails, slug: event.target.value })} required disabled={savingDetails || pageDetails.route === "/"} />
             {pageDetails.route === "/" && <p className="text-xs text-admin-secondary">The homepage uses the root URL.</p>}
