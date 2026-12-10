@@ -1,1 +1,0 @@
-import{A as e}from"./index-D5K4AvFo.js";function t(){return e()}export{t};
