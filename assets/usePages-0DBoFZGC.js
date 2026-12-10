@@ -1,1 +1,0 @@
-import{A as e}from"./index-qzLs8m_-.js";function t(){return e()}export{t};
