@@ -1,6 +1,9 @@
 // Serialized into the preview and published hosting bootstrap. Keep standalone.
 export function installAutomaticEditing(options = {}) {
   const prefix = "__rcms_auto__";
+  const visibilityRegion = "__rcms_auto__visibility";
+  const hiddenAttribute = "data-rocket-element-hidden";
+  let pickingVisibility = false;
   const values = Object.create(null);
   let editing = !!options.editing;
   let websiteId = "";
@@ -376,9 +379,19 @@ export function installAutomaticEditing(options = {}) {
       carouselTimer = window.setInterval(() => advanceCarousel(1), 4000);
     }
   }
-  function selector(element) {
+  function selector(element, stableAnchors = false) {
     const parts = [];
     while (element && element !== document.body) {
+      if (stableAnchors) {
+        const attribute = ["data-rcms-node", "id", "data-rocket-slide"].find((name) =>
+          /^[\w:.-]+$/.test(element.getAttribute(name) || ""));
+        if (attribute) {
+          const anchor = element.localName + "[" + attribute + "=" + JSON.stringify(element.getAttribute(attribute)) + "]";
+          if (document.querySelectorAll(anchor).length === 1) {
+            return anchor + (parts.length ? " > " + parts.join(" > ") : "");
+          }
+        }
+      }
       if (element.hasAttribute("data-rocket-course") && element.parentElement?.matches(".wizard-step__courses-list")) {
         return ".wizard-step__courses-list > [data-rocket-course=" + JSON.stringify(element.dataset.rocketCourse) + "]"
           + (parts.length ? " > " + parts.join(" > ") : "");
@@ -392,6 +405,31 @@ export function installAutomaticEditing(options = {}) {
   }
   function send(type, payload) {
     window.parent.postMessage({ rcms: true, version: "v1", websiteId, type, payload }, "*");
+  }
+  function visibilityTargets(element) {
+    const targets = [];
+    for (let node = element; node && node !== document.body; node = node.parentElement) {
+      const tag = node.localName;
+      const text = (node.getAttribute("aria-label") || node.getAttribute("alt")
+        || node.textContent || "").trim().replace(/\s+/g, " ").slice(0, 70);
+      const id = encodeURIComponent(selector(node, true)).replace(/\./g, "%2E").replace(/~/g, "%7E");
+      targets.push({ id, label: text ? tag + " · " + text : tag });
+    }
+    return targets;
+  }
+  function syncVisibility() {
+    const hidden = new Set();
+    for (const [id, setting] of Object.entries(values[visibilityRegion] || {})) {
+      if (setting?.hidden !== true) continue;
+      try {
+        const element = document.querySelector(decodeURIComponent(id));
+        if (element && document.body?.contains(element) && element !== document.body) hidden.add(element);
+      } catch { /* Ignore unavailable selectors. */ }
+    }
+    document.querySelectorAll("[" + hiddenAttribute + "]").forEach((element) => {
+      if (!hidden.has(element)) element.removeAttribute(hiddenAttribute);
+    });
+    hidden.forEach((element) => element.setAttribute(hiddenAttribute, ""));
   }
   function valueOf(element, type) {
     if (type === "image") {
@@ -466,7 +504,10 @@ export function installAutomaticEditing(options = {}) {
       element.setAttribute("data-rcms-type", type);
       element.setAttribute("data-rcms-label", (element.getAttribute("alt") || element.textContent || type).trim().slice(0, 70));
     });
-    Object.keys(values).forEach((id) => apply(id, values[id]));
+    Object.keys(values).forEach((id) => {
+      if (id !== visibilityRegion) apply(id, values[id]);
+    });
+    syncVisibility();
   }
   function schedule() {
     if (scheduled) return;
@@ -488,14 +529,27 @@ export function installAutomaticEditing(options = {}) {
       document.documentElement.setAttribute("data-rcms-auto-editing", "true");
       schedule();
     }
-    if (message.type === "rcms/v1/exit-edit-mode") { editing = false; document.documentElement.setAttribute("data-rcms-auto-editing", "false"); schedule(); }
+    if (message.type === "rcms/v1/exit-edit-mode") { editing = false; pickingVisibility = false; document.documentElement.setAttribute("data-rcms-auto-editing", "false"); schedule(); }
+    if (message.type === "rcms/v1/pick-visibility-target") {
+      pickingVisibility = editing && message.payload?.active === true;
+    }
     if (message.type === "rcms/v1/field-update" && message.payload?.regionId?.startsWith(prefix)) {
       values[message.payload.regionId] = message.payload.value;
+      if (message.payload.regionId === visibilityRegion) { syncVisibility(); return; }
       if (message.payload.regionId === carouselRegion || message.payload.regionId === carouselSettingsRegion) { schedule(); return; }
       apply(message.payload.regionId, message.payload.value);
       if (message.payload.regionId.startsWith(prefix)) schedule();
     }
   });
+  window.addEventListener("click", (event) => {
+    if (!pickingVisibility || !event.target?.closest) return;
+    const element = event.target.closest("svg") || event.target;
+    if (element === document.body || !document.body.contains(element)) return;
+    pickingVisibility = false;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    send("rcms/v1/visibility-targets", { visibilityTargets: visibilityTargets(element) });
+  }, true);
   document.addEventListener("click", (event) => {
     if (editing && event.target.closest?.("[data-rocket-slide-button]")) {
       event.preventDefault(); event.stopImmediatePropagation();
@@ -521,7 +575,7 @@ export function installAutomaticEditing(options = {}) {
     event.preventDefault(); event.stopImmediatePropagation();
     const type = element.getAttribute("data-rcms-type");
     const carouselSlide = type === "image" && carouselOrder.find(({ slide }) => slide.contains(element));
-    send("rcms/v1/region-selected", { regionId: id, type, label: element.getAttribute("data-rcms-label"), value: values[id] ?? valueOf(element, type), ...(carouselSlide ? { carouselSlideId: carouselSlide.id } : {}), additive: event.ctrlKey || event.metaKey || event.shiftKey });
+    send("rcms/v1/region-selected", { regionId: id, type, label: element.getAttribute("data-rcms-label"), value: values[id] ?? valueOf(element, type), visibilityTargets: visibilityTargets(element.closest("a,button") || element), ...(carouselSlide ? { carouselSlideId: carouselSlide.id } : {}), additive: event.ctrlKey || event.metaKey || event.shiftKey });
   }, true);
   document.addEventListener("pointerdown", (event) => {
     const link = editing && event.target.closest?.("[data-rocket-slide-button]");
@@ -581,7 +635,7 @@ export function installAutomaticEditing(options = {}) {
     mobileBannerStyle.textContent = '@media(max-width:720px){.home-carousel__slide[data-rocket-slide]:not([data-rocket-mobile-image]) img{object-fit:contain!important;object-position:center!important;transform:none!important}.home-carousel__slide[data-rocket-mobile-image] img{object-fit:cover;transform:none!important}}';
     document.head.appendChild(mobileBannerStyle);
     const carouselVisibilityStyle = document.createElement("style");
-    carouselVisibilityStyle.textContent = ".home-carousel[data-rocket-carousel-hidden],html[data-rocket-hide-all-banners] .home-carousel{display:none!important}";
+    carouselVisibilityStyle.textContent = "[" + hiddenAttribute + "],.home-carousel[data-rocket-carousel-hidden],html[data-rocket-hide-all-banners] .home-carousel{display:none!important}";
     document.head.appendChild(carouselVisibilityStyle);
     if (options.preview) {
       const style = document.createElement("style");

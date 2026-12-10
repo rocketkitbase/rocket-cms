@@ -14,6 +14,37 @@ function setup(html, options = {}) {
   return { bridge, window: dom.window, document: dom.window.document };
 }
 describe("automatic connected website editing", () => {
+  it("picks an arbitrary wrapper, hides a nested header button and restores both", async () => {
+    const { bridge, window, document } = setup(
+      '<header><div class="actions"><button id="register">Register</button><a href="/courses">Courses</a></div></header>',
+      { preview: true, editing: true }
+    );
+    const wrapper = document.querySelector(".actions");
+    const button = document.querySelector("button");
+    const post = (type, payload) => window.dispatchEvent(new window.MessageEvent("message", {
+      source: window.parent, data: { rcms: true, version: "v1", type, payload }
+    }));
+    const picked = new Promise((resolve) => {
+      window.addEventListener("message", (event) => {
+        if (event.data?.type === "rcms/v1/visibility-targets") resolve(event.data.payload.visibilityTargets);
+      });
+    });
+    post("rcms/v1/pick-visibility-target", { active: true });
+    expect(button.dispatchEvent(new window.MouseEvent("click", { bubbles: true, cancelable: true }))).toBe(false);
+    const [buttonTarget, wrapperTarget] = await picked;
+    const regionId = "__rcms_auto__visibility";
+    const hidden = "data-rocket-element-hidden";
+    post("rcms/v1/field-update", { regionId, value: { [buttonTarget.id]: { hidden: true } } });
+    expect(button.hasAttribute(hidden)).toBe(true);
+    expect(window.getComputedStyle(button).display).toBe("none");
+    expect(wrapper.hasAttribute(hidden)).toBe(false);
+    bridge.applyRegions({ [regionId]: { [wrapperTarget.id]: { hidden: true } } });
+    expect(wrapper.hasAttribute(hidden)).toBe(true);
+    expect(button.hasAttribute(hidden)).toBe(false);
+    bridge.applyRegions({ [regionId]: { [wrapperTarget.id]: { hidden: false } } });
+    expect(wrapper.hasAttribute(hidden)).toBe(false);
+    expect(window.getComputedStyle(wrapper).display).toBe("block");
+  });
   it("excludes a cleared slide and its dot and renders a positioned link on the remaining banner", () => {
     const { bridge, document } = setup('<section class="home-carousel"><div class="home-carousel__slides"><div class="home-carousel__slide is-active"><img src="/one.webp"></div><div class="home-carousel__slide"><img src="/two.webp"></div></div><div class="home-carousel__dots"><button></button><button></button></div></section>', { editing: true });
     const imageId = document.querySelector("img").getAttribute("data-rcms-region");

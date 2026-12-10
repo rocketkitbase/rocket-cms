@@ -102,6 +102,7 @@ const VisualPageSettingsModal = lazy(() => import("../../components/content/Visu
 const LIVE_FRAME_LOAD_TIMEOUT_MS = 15000;
 const CAROUSEL_SLIDES_REGION = "__rcms_auto__carousel_slides";
 const CAROUSEL_SETTINGS_REGION = "__rcms_auto__carousel_settings";
+const ELEMENT_VISIBILITY_REGION = "__rcms_auto__visibility";
 
 function sourceDraftKey(websiteId, pageId) {
   return `reactcms_source_draft:${websiteId}:${pageId}`;
@@ -400,6 +401,12 @@ function ConnectedSourceWorkspace({
   const carouselSlidesRef = useRef([]);
   const carouselSettingsRef = useRef({});
   const [carouselSettings, setCarouselSettings] = useState({});
+  const elementVisibilityRef = useRef({});
+  const [elementVisibility, setElementVisibility] = useState({});
+  const [visibilityTargets, setVisibilityTargets] = useState([]);
+  const [visibilityTargetId, setVisibilityTargetId] = useState("");
+  const [pickingVisibility, setPickingVisibility] = useState(false);
+  const [visibilityReady, setVisibilityReady] = useState(false);
   const [carouselSlides, setCarouselSlides] = useState([]);
   const [newCarouselSlide, setNewCarouselSlide] = useState(null);
   const runtimeAdditionsRef = useRef(createRuntimeAdditionsTree(pageKey || pageId, locale));
@@ -650,13 +657,14 @@ function ConnectedSourceWorkspace({
     connectedDraftHydrationRunRef.current = hydrationRun;
     clearConnectedDraftHydrationTimers();
     connectedDraftHydratedRef.current = false;
+    setVisibilityReady(false);
 
     void visualBuilderService.loadSavedDraftRegions(websiteId, pageKey, {
       pageId,
       routeId: page?.routeId,
       slug: page?.slug,
       route: page?.route
-    }, pageKey === "home" ? [CAROUSEL_SLIDES_REGION, CAROUSEL_SETTINGS_REGION] : [])
+    }, [ELEMENT_VISIBILITY_REGION, ...(pageKey === "home" ? [CAROUSEL_SLIDES_REGION, CAROUSEL_SETTINGS_REGION] : [])])
       .then((draftRegions) => {
         if (connectedDraftHydrationRunRef.current !== hydrationRun) return;
         let sourceOverrides = {};
@@ -679,6 +687,10 @@ function ConnectedSourceWorkspace({
         const slideSettings = draftValues.get(CAROUSEL_SETTINGS_REGION) || {};
         carouselSettingsRef.current = slideSettings;
         setCarouselSettings(slideSettings);
+        const visibility = draftValues.get(ELEMENT_VISIBILITY_REGION) || {};
+        elementVisibilityRef.current = visibility;
+        setElementVisibility(visibility);
+        setVisibilityReady(true);
         const hydratedSelection = selectedRegionsRef.current.map((region) => (
           draftValues.has(region.regionId)
             ? { ...region, value: draftValues.get(region.regionId) }
@@ -693,11 +705,17 @@ function ConnectedSourceWorkspace({
         const broadcastDraft = () => {
           if (connectedDraftHydrationRunRef.current !== hydrationRun) return;
           entries.forEach(([regionId, value]) => {
+            if (regionId === ELEMENT_VISIBILITY_REGION) return;
             sendRuntimeMessage("rcms/v1/field-update", {
               pageId: canvasRuntimePageId || pageKey,
               regionId,
               value
             });
+          });
+          sendRuntimeMessage("rcms/v1/field-update", {
+            pageId: canvasRuntimePageId || pageKey,
+            regionId: ELEMENT_VISIBILITY_REGION,
+            value: elementVisibilityRef.current
           });
         };
         const scheduleBroadcast = (delay, complete = false) => {
@@ -757,6 +775,22 @@ function ConnectedSourceWorkspace({
     });
     setVisualError("");
   }, [canvasRuntimePageId, onVisualChange, sendRuntimeMessage]);
+
+  const saveElementVisibility = (target, hidden) => {
+    const value = { ...elementVisibilityRef.current, [target.id]: { label: target.label, hidden } };
+    const change = { regionId: ELEMENT_VISIBILITY_REGION, type: "visibility", pageId: canvasRuntimePageId, value };
+    const result = onVisualChange({
+      ...change, runtimeWebsiteId, runtimeWebsiteIds: [runtimeWebsiteIdFallback]
+    });
+    if (!result?.changed) {
+      setVisualError(result?.error || "Element visibility could not be saved.");
+      return;
+    }
+    elementVisibilityRef.current = value;
+    setElementVisibility(value);
+    sendRuntimeMessage("rcms/v1/field-update", change);
+    setVisualError("");
+  };
 
   const recordConnectedHistory = useCallback((region, before, after) => {
     if (JSON.stringify(before) === JSON.stringify(after)) return;
@@ -880,6 +914,10 @@ function ConnectedSourceWorkspace({
     connectedRedoRef.current = [];
     setConnectedHistoryVersion((value) => value + 1);
     connectedDraftHydratedRef.current = false;
+    setVisibilityReady(false);
+    setVisibilityTargets([]);
+    setVisibilityTargetId("");
+    setPickingVisibility(false);
     setVisualError("");
     setFrameLoading(true);
   }, [
@@ -988,6 +1026,20 @@ function ConnectedSourceWorkspace({
           /^(original-\d+|slide-[a-z0-9-]+)$/.test(slide?.id) && typeof slide.label === "string"
         ));
         return;
+      }
+      if (!isPreview && (
+        message.type === "rcms/v1/visibility-targets" || message.type === "rcms/v1/region-selected"
+      )) {
+        const targets = message.payload?.visibilityTargets;
+        if (Array.isArray(targets)) {
+          setVisibilityTargets(targets.filter((target) => typeof target?.id === "string" && typeof target.label === "string"));
+          setVisibilityTargetId("");
+          setPickingVisibility(false);
+        } else if (message.payload?.type) {
+          setVisibilityTargets([]);
+          setVisibilityTargetId("");
+        }
+        if (message.type === "rcms/v1/visibility-targets") return;
       }
       if (!isPreview && message.type === "rcms/v1/carousel-button-position") {
         const { slideId, x, y, coordinateSpace } = message.payload || {};
@@ -1127,6 +1179,9 @@ function ConnectedSourceWorkspace({
   const handleFrameLoad = () => {
     sendHomeCourseLinks();
     setFrameLoading(false);
+    setPickingVisibility(false);
+    setVisibilityTargets([]);
+    setVisibilityTargetId("");
     setLiveRouteError("");
     setRuntimeConnected(false);
     setCanvasSEOScan(null);
@@ -1217,6 +1272,51 @@ function ConnectedSourceWorkspace({
     } catch (error) {
       setVisualError(error.message || "Repeater content is not valid JSON.");
     }
+  };
+
+  const renderElementVisibility = () => {
+    const target = visibilityTargets.find(({ id }) => id === visibilityTargetId) || visibilityTargets[0];
+    const hidden = target && elementVisibility[target.id]?.hidden === true;
+    const hiddenElements = Object.entries(elementVisibility).filter(([, setting]) => setting?.hidden === true);
+    return (
+      <div className="m-4 grid gap-3 rounded-xl border border-slate-800 p-3 text-xs text-slate-300">
+        <h2 className="font-semibold text-white">Element visibility</h2>
+        <Button size="xs" variant="secondary" disabled={frameLoading || !visibilityReady}
+          onClick={() => {
+            const active = !pickingVisibility;
+            setWorkspaceMode("visual");
+            sendRuntimeMessage("rcms/v1/pick-visibility-target", { active });
+            setPickingVisibility(active);
+          }}>
+          {pickingVisibility ? "Cancel selection" : "Pick an element"}
+        </Button>
+        {pickingVisibility && <p role="status">Click the area you want to hide in the canvas.</p>}
+        {target && (
+          <div className="flex items-center gap-2">
+            <select aria-label="Element or containing area" value={target.id}
+              className="min-w-0 flex-1 rounded border border-slate-800 bg-[#0b1120] p-2"
+              onChange={(event) => setVisibilityTargetId(event.target.value)}>
+              {visibilityTargets.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
+            </select>
+            <Button size="xs" variant="secondary" disabled={!visibilityReady}
+              onClick={() => saveElementVisibility(target, !hidden)}>
+              {hidden ? "Unhide" : "Hide"}
+            </Button>
+          </div>
+        )}
+        {hiddenElements.length > 0 && <h3 className="font-medium">Hidden elements</h3>}
+        {hiddenElements.map(([id, { label }]) => (
+          <div key={id} className="flex items-center justify-between gap-2">
+            <span className="min-w-0 truncate" title={label}>{label}</span>
+            <Button size="xs" variant="secondary" disabled={!visibilityReady}
+              aria-label={`Unhide ${label}`} onClick={() => saveElementVisibility({ id, label }, false)}>
+              Unhide
+            </Button>
+          </div>
+        ))}
+        {visualError && !selectedRegion && <p role="alert" className="text-red-400">{visualError}</p>}
+      </div>
+    );
   };
 
   const renderCarouselVisibility = () => carouselSlides.length > 0 && (
@@ -2397,7 +2497,7 @@ function ConnectedSourceWorkspace({
                 getContext={getConnectedAIContext}
                 onApplyPlan={applyConnectedAIPlan}
                 onRollback={rollbackConnectedAIPlan}
-                renderInspector={() => <>{renderCarouselVisibility()}{renderVisualInspector(true)}</>}
+                renderInspector={() => <>{renderElementVisibility()}{renderCarouselVisibility()}{renderVisualInspector(true)}</>}
                 inspectorSelectionKey={selectedRegions.map((region) => region.regionId).join("|")}
                 inspectorSelectionVersion={connectedSelectionVersion}
                 selectedTarget={selectedRegion}
@@ -2464,7 +2564,7 @@ function ConnectedSourceWorkspace({
                 getContext={getConnectedAIContext}
                 onApplyPlan={applyConnectedAIPlan}
                 onRollback={rollbackConnectedAIPlan}
-                renderInspector={() => <>{renderCarouselVisibility()}{renderVisualInspector(true)}</>}
+                renderInspector={() => <>{renderElementVisibility()}{renderCarouselVisibility()}{renderVisualInspector(true)}</>}
                 inspectorSelectionKey={selectedRegions.map((region) => region.regionId).join("|")}
                 inspectorSelectionVersion={connectedSelectionVersion}
                 selectedTarget={selectedRegion}
@@ -3763,14 +3863,14 @@ export function VisualBuilderPage() {
           pageAliases: [pageSyncKey, pageId, selectedPage.routeId, selectedPage.slug, selectedPage.route]
         })
         : [{ websiteId, pageKey: pageSyncKey }];
-      const publishedDrafts = await Promise.all(publishTargets.map((target) => (
-        contentSyncService.publishDraft(target.websiteId, target.pageKey)
-      )));
-      const contentPublished = publishedDrafts.some(Boolean);
       if (automaticContent) {
         const routing = await sourceProviderService.ensureSpaRouting(sourceWebsite);
         if (!routing.publishedStyleBridgeConfigured) throw new Error("Automatic editing content was saved, but the live hosting bridge could not be installed. Automatic publishing currently requires connected cPanel or SFTP hosting.");
       }
+      const publishedDrafts = await Promise.all(publishTargets.map((target) => (
+        contentSyncService.publishDraft(target.websiteId, target.pageKey)
+      )));
+      const contentPublished = publishedDrafts.some(Boolean);
       const publishedAt = await pageService.markPublished(
         websiteId,
         pageId,
@@ -4069,17 +4169,17 @@ export function VisualBuilderPage() {
         // Clients publish content through the installed bridge. Hosting
         // credentials belong to the administrator's browser session.
         try {
-          const draftRegions = pageKey === "home"
-            ? await visualBuilderService.loadSavedDraftRegions(websiteId, pageKey, { pageId }, [
-              CAROUSEL_SLIDES_REGION, CAROUSEL_SETTINGS_REGION
-            ])
-            : {};
+          const draftRegions = await visualBuilderService.loadSavedDraftRegions(websiteId, pageKey, { pageId }, [
+            ELEMENT_VISIBILITY_REGION,
+            ...(pageKey === "home" ? [CAROUSEL_SLIDES_REGION, CAROUSEL_SETTINGS_REGION] : [])
+          ]);
           const publishRegions = { ...draftRegions, ...regionsRef.current };
           spaRouting = await sourceProviderService.verifyExistingLiveRouting(sourceWebsite, {
             requireAutomaticEditing: Object.keys(publishRegions).some((id) => id.startsWith("__rcms_auto__")),
             requireCourseCopy: Boolean(selectedPage?.courseTemplateRoute),
             requireCarouselSlides: Boolean(publishRegions[CAROUSEL_SLIDES_REGION]?.length),
             requireCarouselSettings: Boolean(publishRegions[CAROUSEL_SETTINGS_REGION]),
+            requireElementVisibility: Boolean(publishRegions[ELEMENT_VISIBILITY_REGION]),
             requireCarouselVisibility: Object.values(publishRegions[CAROUSEL_SETTINGS_REGION] || {})
               .some((setting) => typeof setting?.hidden === "boolean")
           });
@@ -4154,6 +4254,9 @@ export function VisualBuilderPage() {
       // also committed to Git, so publish both parts of the same page draft.
       if (isSuperAdmin && selectedPage?.courseTemplateRoute) {
         await sourceProviderService.verifyExistingLiveRouting(sourceWebsite, { requireCourseCopy: true });
+      }
+      if (isSuperAdmin && sourceWebsite && regionsRef.current[ELEMENT_VISIBILITY_REGION]) {
+        await sourceProviderService.verifyExistingLiveRouting(sourceWebsite, { requireElementVisibility: true });
       }
       if (isSuperAdmin && sourceWebsite && pageKey === "home" && Object.values(
         regionsRef.current[CAROUSEL_SETTINGS_REGION] || {}
