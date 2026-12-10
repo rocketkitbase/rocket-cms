@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { JSDOM } from "jsdom";
 import sourceProviderService, {
   bindRuntimeWebsiteId,
   ensureReactCmsContentLoader,
@@ -142,7 +143,56 @@ describe("connected source providers", () => {
     expect(result.content).toContain('src="/reactcms-route-bootstrap.js?rcms=12345"');
     expect(result.content).toContain('data-reactcms-app="/assets/index.js?theme=dark&amp;rcms=1"');
     expect(result.content).toContain('data-reactcms-website="website-1"');
+    expect(result.content).toContain("<reactcms-launch-screen>");
+    expect(result.content).toContain("prefers-reduced-motion");
     expect(ensureRouteDeletionBootstrapHtml(result.content, "website-1").changed).toBe(false);
+  });
+
+  it("keeps the launch screen up through app mount and published content on both load and navigation", async () => {
+    const html = '<!doctype html><html><head></head><body><div id="root"></div><script type="module" src="/assets/index.js"></script></body></html>';
+    const { content } = ensureRouteDeletionBootstrapHtml(html, "website-1", "https://data.example.com");
+    const { window } = new JSDOM(content, {
+      url: "https://example.com/brandx", runScripts: "dangerously", pretendToBeVisual: true
+    });
+    const { document } = window;
+    window.requestAnimationFrame = (callback) => window.setTimeout(callback, 16);
+    const root = document.getElementById("root");
+    const launchState = () => document.documentElement.getAttribute("data-reactcms-launch");
+    const regionId = "__rcms_auto__" + encodeURIComponent("#message");
+    window.fetch = vi.fn(async (url) => ({
+      ok: !url.endsWith("/failed.json"),
+      status: url.endsWith("/failed.json") ? 503 : 200,
+      json: async () => url.endsWith("/routes.json") ? {} : {
+        regions: { [regionId]: url.endsWith("/brandx.json") ? "Published BrandX" : "Published About" }
+      }
+    }));
+    window.console.error = vi.fn();
+    window.loadTestApplication = () => {
+      root.innerHTML = '<h1 id="message">Home</h1>';
+    };
+    try {
+      expect(launchState()).toBe("starting");
+      expect(window.getComputedStyle(root).visibility).toBe("hidden");
+      window.eval(routeDeletionBootstrapSource().replaceAll("import(applicationUrl)", "Promise.resolve(window.loadTestApplication())"));
+      await vi.waitFor(() => expect(root.textContent).toBe("Home"), { interval: 5 });
+      expect(launchState()).toBe("starting");
+      root.innerHTML = '<h1 id="message">Old BrandX</h1>';
+      expect(launchState()).toBe("starting");
+      await vi.waitFor(() => expect(launchState()).toBeNull());
+      expect(root.textContent).toBe("Published BrandX");
+
+      window.history.pushState({}, "", "/about");
+      root.innerHTML = '<h1 id="message">Old About</h1>';
+      expect(launchState()).toBe("loading");
+      await vi.waitFor(() => expect(launchState()).toBeNull());
+      expect(root.textContent).toBe("Published About");
+
+      window.history.pushState({}, "", "/failed");
+      await vi.waitFor(() => expect(launchState()).toBe("error"));
+      expect(window.getComputedStyle(root).visibility).toBe("hidden");
+    } finally {
+      window.close();
+    }
   });
 
   it("builds a route guard that checks tombstones before importing the app", () => {
