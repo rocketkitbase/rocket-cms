@@ -144,12 +144,13 @@ describe("connected source providers", () => {
     expect(result.content).toContain('src="/reactcms-route-bootstrap.js?rcms=12345"');
     expect(result.content).toContain('data-reactcms-app="/assets/index.js?theme=dark&amp;rcms=1"');
     expect(result.content).toContain('data-reactcms-website="website-1"');
-    expect(result.content).toContain("<reactcms-launch-screen>");
-    expect(result.content).toContain("prefers-reduced-motion");
+    expect(result.content).not.toContain("reactcms-launch-");
+    const installedPreloader = '<style data-reactcms-launch-styles>old styles</style><script data-reactcms-launch-init>old init</script><reactcms-launch-screen>Old loading screen</reactcms-launch-screen>';
+    expect(ensureRouteDeletionBootstrapHtml(result.content + installedPreloader, "website-1").content).toBe(result.content);
     expect(ensureRouteDeletionBootstrapHtml(result.content, "website-1").changed).toBe(false);
   });
 
-  it("keeps the launch screen up through app mount and published content on both load and navigation", async () => {
+  it("reveals published content on load and navigation without waiting for fonts", async () => {
     const html = '<!doctype html><html><head></head><body><div id="root"></div><script type="module" src="/assets/index.js"></script></body></html>';
     const { content } = ensureRouteDeletionBootstrapHtml(html, "website-1", "https://data.example.com");
     const { window } = new JSDOM(content, {
@@ -158,7 +159,8 @@ describe("connected source providers", () => {
     const { document } = window;
     window.requestAnimationFrame = (callback) => window.setTimeout(callback, 16);
     const root = document.getElementById("root");
-    const launchState = () => document.documentElement.getAttribute("data-reactcms-launch");
+    const pending = () => document.documentElement.hasAttribute("data-reactcms-page-pending");
+    Object.defineProperty(document, "fonts", { value: { ready: new Promise(() => {}) } });
     const regionId = "__rcms_auto__" + encodeURIComponent("#message");
     window.fetch = vi.fn(async (url) => ({
       ok: !url.endsWith("/failed.json"),
@@ -169,28 +171,24 @@ describe("connected source providers", () => {
     }));
     window.console.error = vi.fn();
     window.loadTestApplication = () => {
-      root.innerHTML = '<h1 id="message">Home</h1>';
+      expect(pending()).toBe(true);
+      root.innerHTML = '<h1 id="message">Old BrandX</h1>';
     };
     try {
-      expect(launchState()).toBe("starting");
-      expect(window.getComputedStyle(root).visibility).toBe("hidden");
       window.eval(routeDeletionBootstrapSource().replaceAll("import(applicationUrl)", "Promise.resolve(window.loadTestApplication())"));
-      await vi.waitFor(() => expect(root.textContent).toBe("Home"), { interval: 5 });
-      expect(launchState()).toBe("starting");
-      root.innerHTML = '<h1 id="message">Old BrandX</h1>';
-      expect(launchState()).toBe("starting");
-      await vi.waitFor(() => expect(launchState()).toBeNull());
+      expect(window.getComputedStyle(root).visibility).toBe("hidden");
+      await vi.waitFor(() => expect(pending()).toBe(false));
       expect(root.textContent).toBe("Published BrandX");
 
       window.history.pushState({}, "", "/about");
       root.innerHTML = '<h1 id="message">Old About</h1>';
-      expect(launchState()).toBe("loading");
-      await vi.waitFor(() => expect(launchState()).toBeNull());
+      expect(pending()).toBe(true);
+      await vi.waitFor(() => expect(pending()).toBe(false));
       expect(root.textContent).toBe("Published About");
 
       window.history.pushState({}, "", "/failed");
-      await vi.waitFor(() => expect(launchState()).toBe("error"));
-      expect(window.getComputedStyle(root).visibility).toBe("hidden");
+      await vi.waitFor(() => expect(root.querySelector('[role="alert"]')?.textContent).toContain("Try again"));
+      expect(pending()).toBe(false);
     } finally {
       window.close();
     }
@@ -212,7 +210,7 @@ describe("connected source providers", () => {
         url: "https://example.com" + path, runScripts: "dangerously", pretendToBeVisual: true
       });
       window.requestAnimationFrame = (callback) => window.setTimeout(callback, 16);
-      window.fetch = vi.fn(async (url) => ({
+      window.fetch = vi.fn(async (url) => path === "/" && url.endsWith("/routes.json") ? new Promise(() => {}) : ({
         ok: true,
         json: async () => url.endsWith("/routes.json") ? routes : null
       }));
@@ -237,11 +235,11 @@ describe("connected source providers", () => {
     try {
       await vi.waitFor(() => expect(oldPage.replaceTestLocation).toHaveBeenCalledWith("/tribe-signature?utm_source=course#apply"));
       expect(oldPage.loadTestApplication).not.toHaveBeenCalled();
-      await vi.waitFor(() => expect(newPage.document.documentElement.hasAttribute("data-reactcms-launch")).toBe(false));
+      await vi.waitFor(() => expect(newPage.document.documentElement.hasAttribute("data-reactcms-page-pending")).toBe(false));
       expect(newPage.location.pathname).toBe("/tribe-signature");
       expect(newPage.document.querySelector("#root a").href).toBe("https://example.com/tribe-signature?course=1#apply");
       expect(newPage.document.querySelector("#root a + a").href).toBe("https://elsewhere.test/brandx");
-      await vi.waitFor(() => expect(home.document.documentElement.hasAttribute("data-reactcms-launch")).toBe(false));
+      await vi.waitFor(() => expect(home.document.documentElement.hasAttribute("data-reactcms-page-pending")).toBe(false));
       const courseButton = home.document.querySelector(".course-card--brandx a");
       expect(courseButton.href).toBe("https://example.com/tribe-signature");
       // A React render can restore the placeholder before the next rewrite.

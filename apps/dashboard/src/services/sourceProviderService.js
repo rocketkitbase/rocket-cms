@@ -439,52 +439,6 @@ function decodeHtmlAttribute(value) {
     .replaceAll("&amp;", "&");
 }
 
-const ROUTE_LOADING_STYLES = `<style data-reactcms-launch-styles>
-reactcms-launch-screen{display:none}
-html[data-reactcms-launch] #root{visibility:hidden!important}
-html[data-reactcms-launch] reactcms-launch-screen{position:fixed;inset:0;z-index:2147483647;display:grid;place-items:center;color:#f5f4ff;text-align:center;font:500 16px system-ui,sans-serif;background:
-  radial-gradient(circle at 17% 23%,#fff 0 1px,transparent 2px) 0 0/143px 127px,
-  radial-gradient(circle at 67% 63%,#bcb4ff 0 1px,transparent 2px) 0 0/211px 191px,
-  radial-gradient(ellipse at 50% 85%,#34226f,#10102b 55%,#070816)}
-.rcms-launch-rocket{position:relative;display:block;width:34px;height:64px;margin:0 auto 54px;border-radius:50% 50% 30% 30%/57% 57% 25% 25%;background:linear-gradient(90deg,#a7a6d8,#fff 58%,#d8d6ff);box-shadow:0 0 36px #9882ff78;animation:rcms-launch-flight 2s ease-in-out infinite}
-.rcms-launch-rocket::before{content:"";position:absolute;top:21px;left:10px;width:14px;height:14px;border-radius:50%;background:#352478;box-shadow:0 0 0 2px #b1a3ff}
-.rcms-launch-rocket::after{content:"";position:absolute;top:60px;left:10px;width:14px;height:33px;border-radius:0 0 55% 55%;background:linear-gradient(#fff1a3,#ff9957 55%,transparent);animation:rcms-launch-flame .25s ease-in-out infinite alternate}
-.rcms-launch-fins{position:absolute;left:-9px;right:-9px;bottom:4px;height:24px;clip-path:polygon(0 100%,18% 0,82% 0,100% 100%,67% 77%,33% 77%);background:#8d7dff}
-.rcms-launch-failure{display:none}
-html[data-reactcms-launch=error] .rcms-launch-progress{display:none}
-html[data-reactcms-launch=error] .rcms-launch-failure{display:block}
-.rcms-launch-failure a{color:#ddd1ff;text-decoration:underline}
-@keyframes rcms-launch-flight{0%,100%{transform:translateY(8px) rotate(-6deg)}50%{transform:translateY(-28px) rotate(5deg)}}
-@keyframes rcms-launch-flame{to{transform:scaleY(.68)}}
-@media(prefers-reduced-motion:reduce){.rcms-launch-rocket,.rcms-launch-rocket::after{animation:none}}
-</style>`;
-
-const ROUTE_LOADING_INIT = `<script data-reactcms-launch-init>
-if (window.self === window.top) {
-  document.documentElement.setAttribute("data-reactcms-launch", "starting");
-  window.addEventListener("error", function (event) {
-    if (event.target?.matches?.("script[data-reactcms-route-bootstrap]")) {
-      document.documentElement.setAttribute("data-reactcms-launch", "error");
-    }
-  }, true);
-  window.setTimeout(function () {
-    if (document.documentElement.getAttribute("data-reactcms-launch") === "starting") {
-      document.documentElement.setAttribute("data-reactcms-launch", "error");
-    }
-  }, 30000);
-}
-</script>`;
-
-const ROUTE_LOADING_SCREEN = `<reactcms-launch-screen>
-  <div class="rcms-launch-progress" role="status">
-    <i class="rcms-launch-rocket" aria-hidden="true"><i class="rcms-launch-fins"></i></i>
-    Loading page…
-  </div>
-  <div class="rcms-launch-failure" role="alert">
-    <p>This page couldn’t finish loading.</p><a href="">Try again</a>
-  </div>
-</reactcms-launch-screen>`;
-
 export function ensureRouteDeletionBootstrapHtml(
   existingContent,
   websiteId,
@@ -537,21 +491,15 @@ export function ensureRouteDeletionBootstrapHtml(
   ].join("");
   const start = applicationScript.index;
   const end = start + applicationScript[0].length;
-  let updated = `${content.slice(0, start)}${replacement}${content.slice(end)}`;
-  if (!updated.includes("data-reactcms-launch-styles")) {
-    updated = /<head\b[^>]*>/i.test(updated)
-      ? updated.replace(/<head\b[^>]*>/i, (head) => head + ROUTE_LOADING_STYLES + ROUTE_LOADING_INIT)
-      : ROUTE_LOADING_STYLES + ROUTE_LOADING_INIT + updated;
-  }
-  if (!/<reactcms-launch-screen\b/i.test(updated)) {
-    updated = /<\/body>/i.test(updated)
-      ? updated.replace(/<\/body>/i, (body) => ROUTE_LOADING_SCREEN + body)
-      : updated + ROUTE_LOADING_SCREEN;
-  }
+  const updated = content.slice(0, start) + replacement + content.slice(end);
+  const cleaned = updated
+    .replace(/<style\b[^>]*\bdata-reactcms-launch-styles\b[^>]*>[\s\S]*?<\/style>/gi, "")
+    .replace(/<script\b[^>]*\bdata-reactcms-launch-init\b[^>]*>[\s\S]*?<\/script>/gi, "")
+    .replace(/<reactcms-launch-screen\b[^>]*>[\s\S]*?<\/reactcms-launch-screen>/gi, "");
 
   return {
-    content: updated,
-    changed: updated !== content,
+    content: cleaned,
+    changed: cleaned !== content,
     applicationSource,
     bootstrapSource
   };
@@ -628,6 +576,24 @@ function loadPublishedRouteAliases(routes) {
     publishedRouteAliases.set(source, destination);
   }
   publishedRouteAliases.forEach((destination, source) => publishedAliasSources.set(destination, source));
+}
+
+function updatePublishedAliases(routes) {
+  const entries = Object.values(routes || {});
+  const hosted = JSON.parse(bootstrap.dataset.reactcmsRouteRedirects || "[]");
+  publishedRouteAliases.clear();
+  publishedAliasSources.clear();
+  loadPublishedRouteAliases([
+    ...entries.filter((route) => !route?.cmsAlias),
+    ...hosted,
+    ...entries.filter((route) => route?.cmsAlias)
+  ]);
+  for (const redirect of hosted) {
+    const current = publishedRouteAliases.get(redirect.sourceRoute);
+    if (current && current !== redirect.path && !publishedAliasSources.has(redirect.path)) {
+      publishedRouteAliases.set(redirect.path, current);
+    }
+  }
 }
 
 function publishedRouteLink(anchor) {
@@ -840,85 +806,55 @@ function preloadPublishedRegions(pageKey, regions) {
   }
 }
 
-function wait(milliseconds) {
-  return new Promise((resolve) => window.setTimeout(resolve, milliseconds));
-}
-
-function waitForPageRender(minimumWait = 0) {
+function waitForPageRender() {
   const root = document.getElementById("root");
-  if (!root) return Promise.resolve();
+  const hasContent = () => root.childElementCount > 0 || root.textContent.trim() !== "";
+  if (!root || hasContent()) return Promise.resolve();
   return new Promise((resolve, reject) => {
-    let quietTimer;
-    const hasContent = () => root.childElementCount > 0 || root.textContent.trim() !== "";
-    const finish = () => {
-      observer.disconnect();
-      window.clearTimeout(quietTimer);
+    const observer = new MutationObserver(() => {
+      if (!hasContent()) return;
       window.clearTimeout(deadline);
-      if (hasContent()) resolve();
-      else reject(new Error("The application did not render page content."));
-    };
-    const earliest = Date.now() + minimumWait;
-    const check = () => {
-      window.clearTimeout(quietTimer);
-      if (hasContent()) {
-        quietTimer = window.setTimeout(finish, Math.max(150, earliest - Date.now()));
-      }
-    };
-    const observer = new MutationObserver(check);
-    const deadline = window.setTimeout(finish, 4500);
-    observer.observe(root, { childList: true, subtree: true, characterData: true });
-    check();
-  });
-}
-
-async function waitForVisibleMedia() {
-  const images = Array.from(document.images).filter((image) => {
-    if (image.complete || image.loading === "lazy") return false;
-    const rect = image.getBoundingClientRect();
-    return rect.width && rect.height && rect.top < window.innerHeight && rect.bottom > 0;
-  });
-  await Promise.race([
-    Promise.all([document.fonts?.ready, ...images.map((image) => image.decode?.().catch(() => {}))]),
-    wait(1500)
-  ]);
-}
-
-function setLaunchState(state) {
-  const root = document.documentElement;
-  if (state) root.setAttribute("data-reactcms-launch", state);
-  else root.removeAttribute("data-reactcms-launch");
-}
-
-function reportLaunchError(error) {
-  console.error("[ReactCMS] Page loading failed.", error);
-  if (window.self === window.top) setLaunchState("error");
-}
-
-async function discoverSectionElements(regions) {
-  const sectionIds = Object.entries(regions)
-    .filter(([, value]) => sectionStyleValue(value))
-    .map(([regionId]) => regionId);
-  if (!sectionIds.length) return;
-  if (sectionIds.every((regionId) => liveRegionElements.get(regionId)?.isConnected)) {
-    applyKnownSectionStyles();
-    return;
-  }
-
-  // Published pages expose region attributes without entering the editor.
-  for (let attempt = 0; attempt < 20; attempt += 1) {
-    await wait(60);
-    document.querySelectorAll("[data-rcms-region]").forEach((element) => {
-      const regionId = element.getAttribute("data-rcms-region");
-      if (!sectionIds.includes(regionId)) return;
-      element.setAttribute("data-reactcms-live-region", regionId);
-      liveRegionElements.set(regionId, element);
+      observer.disconnect();
+      resolve();
     });
-    if (sectionIds.every((regionId) => liveRegionElements.has(regionId))) break;
-  }
+    const deadline = window.setTimeout(() => {
+      observer.disconnect();
+      reject(new Error("The application did not render page content."));
+    }, 4500);
+    observer.observe(root, { childList: true });
+  });
+}
+
+function setPagePending(pending) {
+  document.documentElement.toggleAttribute("data-reactcms-page-pending", pending);
+}
+
+function reportLoadError(error) {
+  console.error("[ReactCMS] Page loading failed.", error);
+  if (window.self !== window.top) return;
+  const status = document.createElement("p");
+  status.setAttribute("role", "alert");
+  status.textContent = "This page could not load. ";
+  const retry = document.createElement("a");
+  retry.href = location.href;
+  retry.textContent = "Try again";
+  status.appendChild(retry);
+  (document.getElementById("root") || document.body).replaceChildren(status);
+  loadingPage = false;
+  setPagePending(false);
+}
+
+function discoverSectionElements() {
+  document.querySelectorAll("[data-rcms-region]").forEach((element) => {
+    const regionId = element.getAttribute("data-rcms-region");
+    if (!sectionStyleValue(publishedRegions[regionId])) return;
+    element.setAttribute("data-reactcms-live-region", regionId);
+    liveRegionElements.set(regionId, element);
+  });
   applyKnownSectionStyles();
 }
 
-async function hydratePublishedPage(pageKey, page) {
+function hydratePublishedPage(pageKey, page) {
   if (page?.deleted === true) return;
   activePageKey = pageKey;
   publishedRegions = pageRegions(page);
@@ -927,8 +863,7 @@ async function hydratePublishedPage(pageKey, page) {
   rewritePublishedRouteLinks();
   setRuntimeTypographyTree(publishedRegions.__rcms_runtime_additions__);
   broadcastPublishedRegions(pageKey, publishedRegions);
-  await discoverSectionElements(publishedRegions);
-  applyKnownSectionStyles();
+  discoverSectionElements();
 }
 
 async function refreshPublishedPage() {
@@ -942,26 +877,27 @@ async function refreshPublishedPage() {
     if (nextSignature === publishedSignature) return;
     publishedSignature = nextSignature;
     if (pageKey !== activePageKey) liveRegionElements.clear();
-    await hydratePublishedPage(pageKey, page);
+    hydratePublishedPage(pageKey, page);
   } catch (error) {
     console.warn("[ReactCMS] Published content refresh failed.", error);
   }
 }
 
 async function finishPublishedLoad(pageKey, page, version) {
-  publishedSignature = pageKey + ":" + JSON.stringify(page?.regions || {});
-  await hydratePublishedPage(pageKey, page);
   await waitForPageRender();
+  // Let a route's scheduled render commit before applying its published values.
+  await new Promise((resolve) => window.requestAnimationFrame(resolve));
   if (version !== navigationVersion) return;
-  // New DOM nodes may have mounted in response to the region broadcast.
+  publishedSignature = pageKey + ":" + JSON.stringify(page?.regions || {});
+  hydratePublishedPage(pageKey, page);
+  await new Promise((resolve) => window.requestAnimationFrame(resolve));
+  if (version !== navigationVersion) return;
   automaticEditing.applyRegions(publishedRegions);
   rewritePublishedRouteLinks();
-  applyKnownSectionStyles();
+  discoverSectionElements();
   applyRuntimeTypography();
-  await waitForVisibleMedia();
-  if (version !== navigationVersion) return;
   loadingPage = false;
-  setLaunchState(null);
+  setPagePending(false);
 }
 
 function watchRouteNavigation() {
@@ -972,7 +908,7 @@ function watchRouteNavigation() {
     lastKey = pageKey;
     const version = ++navigationVersion;
     loadingPage = true;
-    setLaunchState("loading");
+    setPagePending(true);
     if (redirectPublishedSourceRoute()) return;
     if (publishedAliasSources.has("/" + pageKey)) {
       location.reload();
@@ -984,17 +920,17 @@ function watchRouteNavigation() {
     automaticEditing.applyRegions({});
     setRuntimeTypographyTree(null);
     try {
-      const [page] = await Promise.all([fetchPublishedPage(pageKey), waitForPageRender(350)]);
+      const page = await fetchPublishedPage(pageKey);
       if (version !== navigationVersion) return;
       if (page?.deleted === true) {
         showDeletedPage();
         loadingPage = false;
-        setLaunchState(null);
+        setPagePending(false);
         return;
       }
       await finishPublishedLoad(pageKey, page, version);
     } catch (error) {
-      if (version === navigationVersion) reportLaunchError(error);
+      if (version === navigationVersion) reportLoadError(error);
     }
   }
   for (const method of ["pushState", "replaceState"]) {
@@ -1020,7 +956,7 @@ function watchPublishedPage() {
     if (url.href !== location.href) location.assign(url.href);
   }, true);
   const observer = new MutationObserver(() => {
-    window.requestAnimationFrame(applyKnownSectionStyles);
+    window.requestAnimationFrame(discoverSectionElements);
     window.requestAnimationFrame(applyRuntimeTypography);
     window.requestAnimationFrame(rewritePublishedRouteLinks);
   });
@@ -1090,7 +1026,14 @@ async function start() {
   const isPublicPage = window.self === window.top;
   if (isPublicPage) {
     loadingPage = true;
-    setLaunchState("starting");
+    const pendingStyle = document.createElement("style");
+    pendingStyle.textContent = "html[data-reactcms-page-pending] #root{visibility:hidden!important}";
+    document.head.appendChild(pendingStyle);
+    setPagePending(true);
+    const preload = document.createElement("link");
+    preload.rel = "modulepreload";
+    preload.href = new URL(applicationSource, location.origin).href;
+    document.head.appendChild(preload);
   }
   const pageKey = routePageKey();
   activePageKey = pageKey;
@@ -1106,30 +1049,24 @@ async function start() {
     && new URLSearchParams(location.search).has("rcms_preview");
   if (websiteId && databaseUrl && !shellPreview) {
     try {
-      [page, startupRoutes] = await Promise.all([
-        fetchPublishedPage(pageKey),
-        fetchRegisteredRoutes().catch(() => null)
-      ]);
+      const routesRequest = fetchRegisteredRoutes().catch(() => null);
+      const home = isPublicPage && pageKey === "home";
+      [page, startupRoutes] = await Promise.all([fetchPublishedPage(pageKey), home ? null : routesRequest]);
       if (isPublicPage) {
-        const routes = Object.values(startupRoutes || {});
-        const hostedRedirects = JSON.parse(bootstrap.dataset.reactcmsRouteRedirects || "[]");
-        loadPublishedRouteAliases([
-          ...routes.filter((route) => !route?.cmsAlias),
-          ...hostedRedirects,
-          ...routes.filter((route) => route?.cmsAlias)
-        ]);
-        for (const redirect of hostedRedirects) {
-          const current = publishedRouteAliases.get(redirect.sourceRoute);
-          if (current && current !== redirect.path && !publishedAliasSources.has(redirect.path)) {
-            publishedRouteAliases.set(redirect.path, current);
-          }
+        updatePublishedAliases(startupRoutes);
+        if (home) {
+          void routesRequest.then((routes) => {
+            startupRoutes = routes;
+            updatePublishedAliases(routes);
+            rewritePublishedRouteLinks();
+          });
         }
         if (redirectPublishedSourceRoute()) return;
       }
       if (page?.deleted === true || !(await routeExists(pageKey, page))) {
         showDeletedPage();
         loadingPage = false;
-        setLaunchState(null);
+        setPagePending(false);
         return;
       }
     } catch (error) {
@@ -1156,7 +1093,6 @@ async function start() {
     if (document.body) observer.observe(document.body, { childList: true, subtree: true });
   }
   if (isPublicPage) {
-    await waitForPageRender();
     await finishPublishedLoad(pageKey, page, navigationVersion);
     if (websiteId && databaseUrl) {
       watchPublishedPage();
@@ -1165,7 +1101,7 @@ async function start() {
   }
 }
 
-void start().catch(reportLaunchError);
+void start().catch(reportLoadError);
 `;
 }
 
