@@ -1,0 +1,1 @@
+import{j as e}from"./index-UhLxkETO.js";function t(){return e()}export{t};

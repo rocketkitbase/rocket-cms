@@ -1,1 +1,0 @@
-import{A as e}from"./index-CVXVp6DE.js";function t(){return e()}export{t};
