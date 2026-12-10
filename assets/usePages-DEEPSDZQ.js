@@ -1,1 +1,0 @@
-import{A as e}from"./index-DUJ6VMgh.js";function t(){return e()}export{t};
