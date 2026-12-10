@@ -3908,7 +3908,8 @@ export function VisualBuilderPage() {
       const publishedAt = await pageService.markPublished(
         websiteId,
         pageId,
-        selectedPage.routeId
+        selectedPage.routeId,
+        selectedPage
       );
       sessionStorage.removeItem(sourceDraftKey(websiteId, pageId));
       sessionStorage.removeItem(sourceFilesDraftKey(websiteId, pageId));
@@ -4329,7 +4330,8 @@ export function VisualBuilderPage() {
       const publishedAt = await pageService.markPublished(
         websiteId,
         pageId,
-        selectedPage?.routeId
+        selectedPage?.routeId,
+        selectedPage
       );
 
       setSelectedPage((current) => current ? {

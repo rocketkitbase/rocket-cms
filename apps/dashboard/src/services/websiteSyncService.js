@@ -59,7 +59,7 @@ export const websiteSyncService = {
 
       if (registrySnap.exists()) {
         const val = registrySnap.val();
-        routes = Object.values(val || {}).map((r) => {
+        routes = Object.values(val || {}).filter((route) => route && !route.cmsAlias).map((r) => {
           const routeId = r.id || normalizePathToId(r.path || "/");
           const routePath = r.path || (routeId === "home" ? "/" : `/${routeId}`);
           const slug = r.slug || (routeId === "home" ? "home" : routeId.replace(/^\/+/, ""));

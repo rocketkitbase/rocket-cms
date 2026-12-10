@@ -316,7 +316,7 @@ export async function verifyExistingLiveRouting(website, { requireAutomaticEditi
   if (requireCourseCopy && !bootstrapSource.includes("loadCourseTemplateApplication")) {
     throw new Error("Run Set Up Live Publishing in Rocket to enable copied course pages on this website.");
   }
-  if (requireSourceRoute && !bootstrapSource.includes("registeredRoute?.sourceRoute")) {
+  if (requireSourceRoute && !bootstrapSource.includes("rewritePublishedRouteLinks")) {
     throw new Error("Run Set Up Live Publishing in Rocket to enable the imported page's new URL.");
   }
   if (requireCarouselSlides && !bootstrapSource.includes("__rcms_auto__carousel_slides")) {
@@ -559,6 +559,56 @@ async function fetchPublishedPage(pageKey) {
 }
 
 let startupRoutes;
+const publishedRouteAliases = new Map();
+const publishedAliasSources = new Map();
+
+function loadPublishedRouteAliases(routes) {
+  // Prefer the publish record over metadata discovered from the application.
+  const entries = Object.values(routes || {}).sort((left, right) => Number(Boolean(left?.cmsAlias)) - Number(Boolean(right?.cmsAlias)));
+  for (const entry of entries) {
+    if (entry?.published !== true) continue;
+    const validPath = (value) => typeof value === "string" && /^\\/[a-z0-9_-]+(?:\\/[a-z0-9_-]+)*\\/?$/i.test(value);
+    if (!validPath(entry.sourceRoute) || !validPath(entry.path)) continue;
+    const source = entry.sourceRoute.replace(/\\/$/, "");
+    const destination = entry.path.replace(/\\/$/, "");
+    if (source === destination) continue;
+    publishedRouteAliases.set(source, destination);
+  }
+  publishedRouteAliases.forEach((destination, source) => publishedAliasSources.set(destination, source));
+}
+
+function publishedRouteLink(anchor) {
+  if (!anchor?.hasAttribute("href") || anchor.hasAttribute("download")) return null;
+  try {
+    const url = new URL(anchor.href, location.href);
+    if (url.origin !== location.origin) return null;
+    const path = url.pathname.replace(/\\/$/, "");
+    const destination = publishedRouteAliases.get(path);
+    if (destination) {
+      url.pathname = destination;
+      return url;
+    }
+    return publishedAliasSources.has(path) ? url : null;
+  } catch {
+    return null;
+  }
+}
+
+function rewritePublishedRouteLinks() {
+  if (!publishedRouteAliases.size) return;
+  document.querySelectorAll("a[href]").forEach((anchor) => {
+    const url = publishedRouteLink(anchor);
+    if (url && anchor.href !== url.href) anchor.href = url.href;
+  });
+}
+
+function redirectPublishedSourceRoute() {
+  const destination = publishedRouteAliases.get(location.pathname.replace(/\\/$/, ""));
+  if (!destination) return false;
+  location.replace(destination + location.search + location.hash);
+  return true;
+}
+
 async function fetchRegisteredRoutes() {
   if (!websiteId || !databaseUrl) return null;
   const url = databaseUrl + "/registry/" + encodeURIComponent(websiteId) + "/routes.json";
@@ -567,7 +617,7 @@ async function fetchRegisteredRoutes() {
 }
 
 async function routeExists(pageKey, publishedPage) {
-  if (pageKey === "home" || publishedPage) return true;
+  if (pageKey === "home" || publishedPage || publishedAliasSources.has("/" + pageKey)) return true;
   const routes = startupRoutes;
   if (!routes) return true;
   return Object.values(routes).some((route) => {
@@ -808,6 +858,7 @@ async function hydratePublishedPage(pageKey, page) {
   publishedRegions = pageRegions(page);
   preloadPublishedRegions(pageKey, publishedRegions);
   automaticEditing.applyRegions(publishedRegions);
+  rewritePublishedRouteLinks();
   setRuntimeTypographyTree(publishedRegions.__rcms_runtime_additions__);
   broadcastPublishedRegions(pageKey, publishedRegions);
   await discoverSectionElements(publishedRegions);
@@ -838,6 +889,7 @@ async function finishPublishedLoad(pageKey, page, version) {
   if (version !== navigationVersion) return;
   // New DOM nodes may have mounted in response to the region broadcast.
   automaticEditing.applyRegions(publishedRegions);
+  rewritePublishedRouteLinks();
   applyKnownSectionStyles();
   applyRuntimeTypography();
   await waitForVisibleMedia();
@@ -855,6 +907,11 @@ function watchRouteNavigation() {
     const version = ++navigationVersion;
     loadingPage = true;
     setLaunchState("loading");
+    if (redirectPublishedSourceRoute()) return;
+    if (publishedAliasSources.has("/" + pageKey)) {
+      location.reload();
+      return;
+    }
     liveRegionElements.clear();
     publishedRegions = {};
     preloadPublishedRegions(pageKey, {});
@@ -886,9 +943,20 @@ function watchRouteNavigation() {
 }
 
 function watchPublishedPage() {
+  document.addEventListener("click", (event) => {
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    const anchor = event.target.closest?.("a[href]");
+    if (anchor?.target && anchor.target !== "_self") return;
+    const url = publishedRouteLink(anchor);
+    if (!url) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    if (url.href !== location.href) location.assign(url.href);
+  }, true);
   const observer = new MutationObserver(() => {
     window.requestAnimationFrame(applyKnownSectionStyles);
     window.requestAnimationFrame(applyRuntimeTypography);
+    window.requestAnimationFrame(rewritePublishedRouteLinks);
   });
   if (document.body) observer.observe(document.body, { childList: true, subtree: true });
   window.setInterval(refreshPublishedPage, 4000);
@@ -945,7 +1013,9 @@ async function loadCourseTemplateApplication(applicationUrl, templateRoute, sour
   } finally {
     observer.disconnect();
     window.clearTimeout(timer);
-    if (location.pathname === applicationRoute) history.replaceState(originalState, "", originalUrl);
+    if (location.pathname.replace(/\\/$/, "") === applicationRoute.replace(/\\/$/, "")) {
+      history.replaceState(originalState, "", originalUrl);
+    }
   }
 }
 
@@ -972,8 +1042,12 @@ async function start() {
     try {
       [page, startupRoutes] = await Promise.all([
         fetchPublishedPage(pageKey),
-        pageKey === "home" ? null : fetchRegisteredRoutes().catch(() => null)
+        fetchRegisteredRoutes().catch(() => null)
       ]);
+      if (isPublicPage) {
+        loadPublishedRouteAliases(startupRoutes);
+        if (redirectPublishedSourceRoute()) return;
+      }
       if (page?.deleted === true || !(await routeExists(pageKey, page))) {
         showDeletedPage();
         loadingPage = false;
@@ -991,7 +1065,8 @@ async function start() {
     automaticEditing.applyRegions(initialRegions);
   }
   const registeredRoute = Object.values(startupRoutes || {}).find((route) => route?.path === "/" + pageKey);
-  await loadCourseTemplateApplication(new URL(applicationSource, location.origin).href, page?.courseTemplateRoute, registeredRoute?.sourceRoute);
+  const sourceRoute = publishedAliasSources.get("/" + pageKey) || registeredRoute?.sourceRoute;
+  await loadCourseTemplateApplication(new URL(applicationSource, location.origin).href, page?.courseTemplateRoute, sourceRoute);
   if (window.self === window.top && document.querySelector("script[data-reactcms-route-bootstrap]")
     && /^(www\\.)?monkeytribe\\.in$/.test(location.hostname)) {
     const loadCourses = () => { if (["home", "courses", "register"].includes(routePageKey())) void refreshCourseTracks(); };

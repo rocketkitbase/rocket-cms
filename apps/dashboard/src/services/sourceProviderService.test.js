@@ -195,6 +195,52 @@ describe("connected source providers", () => {
     }
   });
 
+  it("redirects the old imported URL and renders its application at the published URL", async () => {
+    const { content } = ensureRouteDeletionBootstrapHtml(
+      '<html><head></head><body><div id="root"></div><script type="module" src="/app.js"></script></body></html>',
+      "site", "https://data.example.com"
+    );
+    const routes = {
+      brandx: { path: "/brandx", title: "BrandX" },
+      __rcms_alias_brandx: {
+        sourceRoute: "/brandx", path: "/tribe-signature", published: true, cmsAlias: true
+      }
+    };
+    const source = routeDeletionBootstrapSource()
+      .replace("location.replace(destination + location.search + location.hash)", "window.replaceTestLocation(destination + location.search + location.hash)")
+      .replaceAll("import(applicationUrl)", "Promise.resolve(window.loadTestApplication())");
+    const run = (path) => {
+      const { window } = new JSDOM(content, {
+        url: "https://example.com" + path, runScripts: "dangerously", pretendToBeVisual: true
+      });
+      window.requestAnimationFrame = (callback) => window.setTimeout(callback, 16);
+      window.fetch = vi.fn(async (url) => ({
+        ok: true,
+        json: async () => url.endsWith("/routes.json") ? routes : null
+      }));
+      window.replaceTestLocation = vi.fn();
+      window.loadTestApplication = vi.fn(() => {
+        window.document.getElementById("root").innerHTML = '<a href="/brandx?course=1#apply">Course</a><a href="https://elsewhere.test/brandx">External</a>';
+        expect(window.location.pathname).toBe("/brandx");
+      });
+      window.eval(source);
+      return window;
+    };
+    const oldPage = run("/brandx/?utm_source=course#apply");
+    const newPage = run("/tribe-signature");
+    try {
+      await vi.waitFor(() => expect(oldPage.replaceTestLocation).toHaveBeenCalledWith("/tribe-signature?utm_source=course#apply"));
+      expect(oldPage.loadTestApplication).not.toHaveBeenCalled();
+      await vi.waitFor(() => expect(newPage.document.documentElement.hasAttribute("data-reactcms-launch")).toBe(false));
+      expect(newPage.location.pathname).toBe("/tribe-signature");
+      expect(newPage.document.querySelector("#root a").href).toBe("https://example.com/tribe-signature?course=1#apply");
+      expect(newPage.document.querySelector("#root a + a").href).toBe("https://elsewhere.test/brandx");
+    } finally {
+      oldPage.close();
+      newPage.close();
+    }
+  });
+
   it("builds a route guard that checks tombstones before importing the app", () => {
     const source = routeDeletionBootstrapSource();
 

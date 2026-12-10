@@ -24,6 +24,19 @@ import {
 import { get, ref, update } from "firebase/database";
 
 describe("page details", () => {
+  it("publishes the renamed URL under a separate key from source route discovery", async () => {
+    await pageService.markPublished("site", "page", "brandx", {
+      sourceRoute: "/brandx",
+      route: "/tribe-signature"
+    });
+    expect(update).toHaveBeenCalledWith(undefined, expect.objectContaining({
+      "registry/site/routes/brandx/published": true,
+      "registry/site/routes/__rcms_alias_page": {
+        sourceRoute: "/brandx", path: "/tribe-signature", published: true, cmsAlias: true
+      }
+    }));
+  });
+
   it("keeps an imported page's source route and copies its content to the new URL", async () => {
     vi.mocked(ref).mockImplementation((_database, path) => path);
     vi.mocked(get).mockImplementation(async (path) => {

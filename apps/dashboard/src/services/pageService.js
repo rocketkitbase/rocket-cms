@@ -22,6 +22,10 @@ import {
   resolvePageKey
 } from "./pageCreationUtils";
 
+function publishedAliasPath(websiteId, pageId) {
+  return `${paths.registryRoutes(websiteId)}/__rcms_alias_${encodeFirebaseKey(pageId)}`;
+}
+
 function pageDeletionAliases(pageId, page) {
   return Array.from(new Set([
     resolvePageKey(page),
@@ -106,6 +110,7 @@ export function createPageDeletionUpdates(websiteId, pageId, page, deletedAt = D
   const aliases = pageDeletionAliases(pageId, page);
   const updates = {
     [`pages/${websiteId}/${pageId}`]: null,
+    [publishedAliasPath(websiteId, pageId)]: null,
     [`revisions/${websiteId}/page/${pageId}`]: null,
     [`searchIndex/${websiteId}/${pageId}`]: null
   };
@@ -196,22 +201,26 @@ export const pageService = {
     await update(ref(database), updates);
   },
 
-  async markPublished(websiteId, pageId, routeId = "") {
+  async markPublished(websiteId, pageId, routeId = "", page = null) {
     const publishedAt = Date.now();
-    const operations = [
-      update(ref(database, `pages/${websiteId}/${pageId}`), {
-        status: "published",
-        publishedAt,
-        updatedAt: serverTimestamp()
-      })
-    ];
+    const pagePath = paths.page(websiteId, pageId);
+    const updates = {
+      [`${pagePath}/status`]: "published",
+      [`${pagePath}/publishedAt`]: publishedAt,
+      [`${pagePath}/updatedAt`]: serverTimestamp()
+    };
     if (routeId) {
-      operations.push(update(ref(database, `registry/${websiteId}/routes/${routeId}`), {
-        published: true,
-        updatedAt: publishedAt
-      }));
+      const routePath = `${paths.registryRoutes(websiteId)}/${routeId}`;
+      updates[`${routePath}/published`] = true;
+      updates[`${routePath}/updatedAt`] = publishedAt;
     }
-    await Promise.all(operations);
+    if (page) {
+      // Runtime route discovery replaces source route records during app startup.
+      updates[publishedAliasPath(websiteId, pageId)] = page.sourceRoute && page.route && page.sourceRoute !== page.route
+        ? { sourceRoute: page.sourceRoute, path: page.route, published: true, cmsAlias: true }
+        : null;
+    }
+    await update(ref(database), updates);
     return publishedAt;
   },
 
@@ -626,7 +635,11 @@ export const pageService = {
         updatedAt: serverTimestamp()
       };
 
-      await set(pageRef, updatedPage);
+      await update(ref(database), {
+        [paths.page(websiteId, pageId)]: updatedPage,
+        [publishedAliasPath(websiteId, pageId)]: null,
+        ...(page.routeId ? { [`${paths.registryRoutes(websiteId)}/${page.routeId}/published`]: false } : {})
+      });
 
       // Remove from published sync path, keep in draft
       await contentSyncService.unsync(websiteId, "pages", pageId);
