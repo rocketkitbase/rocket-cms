@@ -439,6 +439,21 @@ function decodeHtmlAttribute(value) {
     .replaceAll("&amp;", "&");
 }
 
+const PAGE_PENDING_CSS = "html[data-reactcms-page-pending]{background:#fff!important}html[data-reactcms-page-pending] body{visibility:hidden!important;opacity:0!important;transition:none!important}";
+const EARLY_PAGE_GUARD = `<style data-reactcms-page-guard>${PAGE_PENDING_CSS}</style><script data-reactcms-page-guard-init>
+if (window === window.top && /^(www\\.)?monkeytribe\\.in$/.test(location.hostname) && location.pathname !== "/") {
+  document.documentElement.setAttribute("data-reactcms-page-pending", "");
+  window.addEventListener("error", function (event) {
+    if (!event.target?.matches?.("script[data-reactcms-route-bootstrap]")) return;
+    const error = document.createElement("p");
+    error.setAttribute("role", "alert");
+    error.textContent = "This page could not load. Please reload to try again.";
+    (document.getElementById("root") || document.body).replaceChildren(error);
+    document.documentElement.removeAttribute("data-reactcms-page-pending");
+  }, true);
+}
+</script>`;
+
 export function ensureRouteDeletionBootstrapHtml(
   existingContent,
   websiteId,
@@ -492,10 +507,13 @@ export function ensureRouteDeletionBootstrapHtml(
   const start = applicationScript.index;
   const end = start + applicationScript[0].length;
   const updated = content.slice(0, start) + replacement + content.slice(end);
-  const cleaned = updated
+  let cleaned = updated
     .replace(/<style\b[^>]*\bdata-reactcms-launch-styles\b[^>]*>[\s\S]*?<\/style>/gi, "")
     .replace(/<script\b[^>]*\bdata-reactcms-launch-init\b[^>]*>[\s\S]*?<\/script>/gi, "")
     .replace(/<reactcms-launch-screen\b[^>]*>[\s\S]*?<\/reactcms-launch-screen>/gi, "");
+  if (/<head\b[^>]*>/i.test(cleaned) && !cleaned.includes("data-reactcms-page-guard-init")) {
+    cleaned = cleaned.replace(/<head\b[^>]*>/i, (head) => head + EARLY_PAGE_GUARD);
+  }
 
   return {
     content: cleaned,
@@ -833,6 +851,43 @@ function setPagePending(pending) {
   document.documentElement.toggleAttribute("data-reactcms-page-pending", pending);
 }
 
+async function waitForCourseHero(pageKey) {
+  if (pageKey === "home" || !/^(www\\.)?monkeytribe\\.in$/.test(location.hostname)) return;
+  const root = document.getElementById("root");
+  const heading = root?.querySelector("h1");
+  if (!heading) return;
+  const hero = heading.closest('[class*="hero"], section') || heading.parentElement;
+  const inViewport = (element) => {
+    const rect = element.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0 && rect.bottom > 0 && rect.top < window.innerHeight;
+  };
+  const backgrounds = new Set();
+  const layers = new Set([hero, hero.parentElement, ...hero.querySelectorAll('[class*="hero"], [class*="background"], [style]')]);
+  for (const layer of layers) {
+    if (!layer || !inViewport(layer)) continue;
+    for (const pseudo of [null, "::before", "::after"]) {
+      const background = getComputedStyle(layer, pseudo).backgroundImage;
+      for (const match of (background || "").matchAll(/url\\(["']?([^"')]+)["']?\\)/g)) backgrounds.add(match[1]);
+    }
+  }
+  const images = [...hero.querySelectorAll("img")].filter((image) => image.loading !== "lazy" && inViewport(image));
+  for (const url of backgrounds) {
+    const image = new Image();
+    image.src = url;
+    images.push(image);
+  }
+  if (!images.length) return;
+  let deadline;
+  try {
+    await Promise.race([
+      Promise.allSettled(images.map((image) => image.decode?.())),
+      new Promise((resolve) => { deadline = window.setTimeout(resolve, 1800); })
+    ]);
+  } finally {
+    window.clearTimeout(deadline);
+  }
+}
+
 function reportLoadError(error) {
   console.error("[ReactCMS] Page loading failed.", error);
   if (window.self !== window.top) return;
@@ -902,6 +957,8 @@ async function finishPublishedLoad(pageKey, page, version) {
   rewritePublishedRouteLinks();
   discoverSectionElements();
   applyRuntimeTypography();
+  await waitForCourseHero(pageKey);
+  if (version !== navigationVersion) return;
   loadingPage = false;
   setPagePending(false);
 }
@@ -1024,9 +1081,11 @@ async function start() {
   const isPublicPage = window.self === window.top;
   if (isPublicPage) {
     loadingPage = true;
-    const pendingStyle = document.createElement("style");
-    pendingStyle.textContent = "html[data-reactcms-page-pending] #root{visibility:hidden!important}";
-    document.head.appendChild(pendingStyle);
+    if (!document.querySelector("style[data-reactcms-page-guard]")) {
+      const pendingStyle = document.createElement("style");
+      pendingStyle.textContent = ${JSON.stringify(PAGE_PENDING_CSS)};
+      document.head.appendChild(pendingStyle);
+    }
     setPagePending(true);
     const preload = document.createElement("link");
     preload.rel = "modulepreload";

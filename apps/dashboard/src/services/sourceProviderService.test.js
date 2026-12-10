@@ -227,7 +227,15 @@ describe("connected source providers", () => {
         root.innerHTML = '<section class="home-carousel">Homepage fallback</section>';
         window.mountCourse = () => {
           expect(window.location.pathname).toBe("/brandx");
-          root.innerHTML = '<h1>Tribe Signature</h1><a href="/brandx?course=1#apply">Course</a><a href="https://elsewhere.test/brandx">External</a>';
+          root.innerHTML = '<section class="course-hero" style="background-image:url(/course-hero.webp)"><h1>Tribe Signature</h1><a href="/brandx?course=1#apply">Course</a><a href="https://elsewhere.test/brandx">External</a></section>';
+          root.querySelector("section").getBoundingClientRect = () => ({ width: 800, height: 500, top: 0, bottom: 500 });
+          const computedStyle = window.getComputedStyle.bind(window);
+          window.getComputedStyle = (element, pseudo) => pseudo ? { backgroundImage: "none" } : computedStyle(element);
+          window.Image = class {
+            decode() {
+              return new Promise((resolve) => { window.finishHero = resolve; });
+            }
+          };
         };
         expect(window.location.pathname).toBe("/brandx");
       });
@@ -244,6 +252,10 @@ describe("connected source providers", () => {
       expect(newPage.document.documentElement.hasAttribute("data-reactcms-page-pending")).toBe(true);
       expect(newPage.getComputedStyle(newPage.document.getElementById("root")).visibility).toBe("hidden");
       newPage.mountCourse();
+      await vi.waitFor(() => expect(newPage.finishHero).toBeTypeOf("function"));
+      expect(newPage.getComputedStyle(newPage.document.body).opacity).toBe("0");
+      expect(newPage.getComputedStyle(newPage.document.documentElement).backgroundColor).toBe("rgb(255, 255, 255)");
+      newPage.finishHero();
       await vi.waitFor(() => expect(newPage.document.documentElement.hasAttribute("data-reactcms-page-pending")).toBe(false));
       expect(newPage.location.pathname).toBe("/tribe-signature");
       expect(newPage.document.querySelector("h1").textContent).toBe("Tribe Signature");
