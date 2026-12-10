@@ -9,6 +9,7 @@ export function installAutomaticEditing(options = {}) {
   let itemDrag;
   let suppressDragClickUntil = 0;
   const orderedItems = new Set();
+  const orderedFlows = new Set();
   const values = Object.create(null);
   let editing = !!options.editing;
   let websiteId = "";
@@ -385,6 +386,7 @@ export function installAutomaticEditing(options = {}) {
     }
   }
   function selector(element, stableAnchors = false) {
+    if (element === document.body) return "body";
     const parts = [];
     while (element && element !== document.body) {
       if (stableAnchors) {
@@ -436,8 +438,12 @@ export function installAutomaticEditing(options = {}) {
     });
     hidden.forEach((element) => element.setAttribute(hiddenAttribute, ""));
   }
-  function applyItemOrder(items, animate = false) {
+  function applyItemOrder(group, items, direction, animate = false) {
     const positions = animate ? items.map((item) => item.getBoundingClientRect()) : null;
+    if (direction) {
+      group.setAttribute("data-rocket-order-flow", direction);
+      orderedFlows.add(group);
+    }
     items.forEach((item, index) => {
       item.setAttribute("data-rocket-ordered-item", "");
       item.style.setProperty(orderProperty, String(index));
@@ -452,8 +458,23 @@ export function installAutomaticEditing(options = {}) {
     });
   }
   function layoutItems(group) {
-    return Array.from(group.children).filter((item) => item instanceof HTMLElement
-      && !item.matches("script,style,template,[data-rocket-carousel-hidden]"));
+    return Array.from(group.children).filter((item) => (item instanceof HTMLElement || item instanceof SVGElement)
+      && !item.matches("script,style,template,[data-rocket-carousel-hidden]")
+      && !/^(absolute|fixed)$/.test(getComputedStyle(item).position));
+  }
+  function orderLayout(group, items) {
+    const appliedDirection = group.getAttribute("data-rocket-order-flow");
+    if (appliedDirection) return appliedDirection;
+    const display = getComputedStyle(group).display;
+    if (/^(inline-)?(grid|flex)$/.test(display)) return "";
+    if (!/^(block|flow-root)$/.test(display)
+      || Array.from(group.childNodes).some((node) => node.nodeType === 3 && node.textContent.trim())) return null;
+    const inline = items.map((item) => {
+      const itemDisplay = getComputedStyle(item).display;
+      return /^inline/.test(itemDisplay) || (itemDisplay === "" && item.matches("a,span,button,img,svg,strong,em,small,input"));
+    });
+    if (inline.every(Boolean)) return "row";
+    return inline.some(Boolean) ? null : "column";
   }
   function syncItemOrder() {
     if (itemDrag?.active) return;
@@ -462,77 +483,91 @@ export function installAutomaticEditing(options = {}) {
       item.style.removeProperty(orderProperty);
     });
     orderedItems.clear();
+    orderedFlows.forEach((group) => group.removeAttribute("data-rocket-order-flow"));
+    orderedFlows.clear();
     for (const setting of Object.values(values[orderRegion] || {})) {
       if (!setting || !Array.isArray(setting.items)) continue;
       try {
         const group = document.querySelector(setting.group);
         if (!group || !document.body?.contains(group)) continue;
         const children = layoutItems(group);
+        const direction = orderLayout(group, children);
+        if (direction === null || children.length < 2) continue;
         const items = new Map(children.map((child) => [selector(child, true), child]));
         const ranked = new Set(setting.items.map((id) => items.get(id)).filter(Boolean));
-        applyItemOrder([...ranked, ...children.filter((child) => !ranked.has(child))]);
+        if (ranked.size) applyItemOrder(group, [...ranked, ...children.filter((child) => !ranked.has(child))], direction);
       } catch { /* The saved group may no longer exist. */ }
     }
   }
   function beginItemHold(target, id, x, y) {
     if (!editing || pickingVisibility || itemDrag || !target?.closest
-      || target.closest("input,textarea,select,[contenteditable=true],.home-carousel,[data-rcms-node]")) return;
-    const courseCard = target.closest(".our-courses__grid > *");
-    for (let item = courseCard || target.closest("*"); item?.parentElement && item.parentElement !== document.body; item = item.parentElement) {
+      || target.closest("input,textarea,select,[contenteditable=true],[data-rocket-slide-button]")) return;
+    const candidates = [];
+    for (let item = target.closest(".home-carousel") || target.closest("svg") || target;
+      item?.parentElement && item !== document.body; item = item.parentElement) {
       const group = item.parentElement;
       const children = layoutItems(group);
-      if (children.length < 2 || !children.includes(item) || !/^(inline-)?(grid|flex)$/.test(getComputedStyle(group).display)) continue;
-      const siblings = children.filter((child) => child !== item && child.localName === item.localName
-        && (!item.classList.length || [...item.classList].some((name) => child.classList.contains(name))));
-      if (!siblings.length) continue;
+      if (children.length < 2 || !children.includes(item)) continue;
+      const direction = orderLayout(group, children);
+      if (direction === null) continue;
       const items = children.sort((left, right) => (parseInt(getComputedStyle(left).order, 10) || 0)
         - (parseInt(getComputedStyle(right).order, 10) || 0));
-      itemDrag = { id, x, y, item, group, items, original: [...items], allowed: new Set(siblings) };
-      itemDrag.timer = window.setTimeout(() => {
-        itemDrag.active = true;
-        item.setAttribute("data-rocket-dragging-item", "");
-        document.documentElement.setAttribute("data-rocket-reordering", "");
-        window.getSelection()?.removeAllRanges();
-      }, 350);
-      return;
+      candidates.push({ item, group, items, original: [...items], direction });
     }
+    if (!candidates.length) return;
+    itemDrag = { id, x, y, candidates, highlighted: candidates[0].item };
+    itemDrag.timer = window.setTimeout(() => {
+      itemDrag.active = true;
+      itemDrag.highlighted.setAttribute("data-rocket-dragging-item", "");
+      document.documentElement.setAttribute("data-rocket-reordering", "");
+      window.getSelection()?.removeAllRanges();
+    }, 350);
   }
   function moveItemHold(id, x, y) {
     if (!itemDrag || itemDrag.id !== id) return false;
     if (Math.hypot(x - itemDrag.x, y - itemDrag.y) < 8) return itemDrag.active;
     if (!itemDrag.active) { finishItemHold(false); return false; }
-    const { item, items, allowed } = itemDrag;
-    const target = items.find((candidate) => {
-      if (!allowed.has(candidate)) return false;
-      const rect = candidate.getBoundingClientRect();
-      return x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom;
-    });
     itemDrag.x = x;
     itemDrag.y = y;
-    if (target) {
-      const from = items.indexOf(item);
+    // Lock the level after the first move so leaving a row won't also move its section.
+    for (const candidate of itemDrag.selected ? [itemDrag.selected] : itemDrag.candidates) {
+      const { item, group, items, direction } = candidate;
+      const target = items.find((sibling) => {
+        if (sibling === item) return false;
+        const rect = sibling.getBoundingClientRect();
+        return x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom;
+      });
+      if (!target) continue;
+      itemDrag.selected = candidate;
+      itemDrag.highlighted.removeAttribute("data-rocket-dragging-item");
+      item.setAttribute("data-rocket-dragging-item", "");
+      itemDrag.highlighted = item;
       const to = items.indexOf(target);
-      items.splice(from, 1);
+      items.splice(items.indexOf(item), 1);
       items.splice(to, 0, item);
-      applyItemOrder(items, true);
+      applyItemOrder(group, items, direction, true);
+      break;
     }
     return true;
   }
   function finishItemHold(commit) {
     if (!itemDrag) return false;
-    const { timer, active, item, group, items, original } = itemDrag;
+    const { timer, active, highlighted, selected } = itemDrag;
     itemDrag = undefined;
     window.clearTimeout(timer);
     if (!active) return false;
-    item.removeAttribute("data-rocket-dragging-item");
+    highlighted.removeAttribute("data-rocket-dragging-item");
     document.documentElement.removeAttribute("data-rocket-reordering");
     suppressDragClickUntil = Date.now() + 450;
-    if (commit && group.isConnected && items.every((child) => child.parentElement === group)
-      && items.some((child, index) => child !== original[index])) {
-      send("rcms/v1/item-order-change", { group: selector(group, true), items: items.map((child) => selector(child, true)) });
-    } else {
-      syncItemOrder();
+    if (commit && selected) {
+      const { group, items, original } = selected;
+      if (group.isConnected && items.every((child) => child.parentElement === group)
+        && items.some((child, index) => child !== original[index])) {
+        send("rcms/v1/item-order-change", { group: selector(group, true), items: items.map((child) => selector(child, true)) });
+        return true;
+      }
     }
+    syncItemOrder();
     return true;
   }
   function valueOf(element, type) {
@@ -795,7 +830,7 @@ export function installAutomaticEditing(options = {}) {
     carouselVisibilityStyle.textContent = "[" + hiddenAttribute + "],.home-carousel[data-rocket-carousel-hidden],html[data-rocket-hide-all-banners] .home-carousel{display:none!important}";
     document.head.appendChild(carouselVisibilityStyle);
     const orderStyle = document.createElement("style");
-    orderStyle.textContent = "[data-rocket-ordered-item]{order:var(--rocket-item-order)!important}[data-rocket-reordering],[data-rocket-reordering] *{cursor:grabbing!important;user-select:none!important}[data-rocket-dragging-item]{outline:3px solid #60a5fa!important;outline-offset:-3px;z-index:1}";
+    orderStyle.textContent = "[data-rocket-order-flow]{display:flex!important;flex-wrap:wrap!important}[data-rocket-order-flow=column]{flex-flow:column nowrap!important}[data-rocket-ordered-item]{order:var(--rocket-item-order)!important}[data-rocket-reordering],[data-rocket-reordering] *{cursor:grabbing!important;user-select:none!important}[data-rocket-dragging-item]{outline:3px solid #60a5fa!important;outline-offset:-3px;z-index:1}";
     document.head.appendChild(orderStyle);
     if (options.preview) {
       const style = document.createElement("style");

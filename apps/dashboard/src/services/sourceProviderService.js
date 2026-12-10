@@ -331,7 +331,7 @@ export async function verifyExistingLiveRouting(website, { requireAutomaticEditi
   if (requireElementVisibility && !bootstrapSource.includes("data-rocket-element-hidden")) {
     throw new Error("Run Set Up Live Publishing in Rocket to enable element visibility controls. Your draft is saved.");
   }
-  if (requireItemOrder && !bootstrapSource.includes("data-rocket-ordered-item")) {
+  if (requireItemOrder && !bootstrapSource.includes("data-rocket-order-flow")) {
     throw new Error("Run Set Up Live Publishing in Rocket to enable the new item order. Your draft is saved.");
   }
   if (requireCarouselImagePosition && !bootstrapSource.includes("coordinateSpace")) {

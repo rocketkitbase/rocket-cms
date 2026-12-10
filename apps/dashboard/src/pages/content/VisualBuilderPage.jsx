@@ -2371,7 +2371,7 @@ function ConnectedSourceWorkspace({
 
         <div className="ml-auto flex items-center gap-3">
           {workspaceMode === "visual" && !isPreview && (
-            <span className="hidden lg:inline text-[10px] text-slate-400">Press and hold a card to reorder</span>
+            <span className="hidden lg:inline text-[10px] text-slate-400">Press and hold an item to reorder</span>
           )}
           {workspaceMode === "visual" && device === "custom" && (
             <label className="flex items-center gap-1.5">

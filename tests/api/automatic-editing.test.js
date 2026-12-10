@@ -14,9 +14,9 @@ function setup(html, options = {}) {
   return { bridge, window: dom.window, document: dom.window.document };
 }
 describe("automatic connected website editing", () => {
-  it("moves a held grid card into its sibling's slot and reapplies saved order", async () => {
+  it.each(["grid", "block"])("moves a held item within a %s layout and reapplies saved order", async (display) => {
     const { bridge, window, document } = setup(
-      '<div id="cards" style="display:grid"><article class="card">Purple</article><article class="card">Green</article></div>',
+      `<main id="cards" style="display:${display}"><section class="card" style="display:block">Purple</section><article class="card" style="display:block"><h2>Green</h2></article></main>`,
       { preview: true, editing: true }
     );
     const [purple, green] = document.querySelectorAll(".card");
@@ -33,7 +33,7 @@ describe("automatic connected website editing", () => {
         if (event.data?.type === "rcms/v1/item-order-change") resolve(event.data.payload);
       });
     });
-    pointer(green, "pointerdown", 150);
+    pointer(green.querySelector("h2"), "pointerdown", 150);
     await new Promise((resolve) => setTimeout(resolve, 380));
     pointer(green, "pointermove", 50);
     expect(green.style.getPropertyValue("--rocket-item-order")).toBe("0");
@@ -43,6 +43,7 @@ describe("automatic connected website editing", () => {
     bridge.applyRegions({});
     expect(green.hasAttribute("data-rocket-ordered-item")).toBe(false);
     bridge.applyRegions({ __rcms_auto__item_order: { cards: order } });
+    expect(document.querySelector("main").getAttribute("data-rocket-order-flow")).toBe(display === "block" ? "column" : null);
     expect(green.style.getPropertyValue("--rocket-item-order")).toBe("0");
     expect(purple.style.getPropertyValue("--rocket-item-order")).toBe("1");
     expect(document.querySelector(".card")).toBe(purple);
