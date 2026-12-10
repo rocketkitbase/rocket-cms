@@ -11,7 +11,7 @@ export function normalizePageSlug(value) {
 
 export function pageRouteExists(pages, slug) {
   const key = slug === 'home' ? '' : normalizePageSlug(slug);
-  return pages.some(page => [page.route, page.slug, page.routeId, ...Object.values(page.locales || {}).map(locale => locale?.slug)]
+  return pages.some(page => [page.route, page.slug, page.routeId, page.sourceRoute, ...Object.values(page.locales || {}).map(locale => locale?.slug)]
     .filter(value => value !== undefined && value !== null)
     .some(value => (normalizePageSlug(value) === 'home' ? '' : normalizePageSlug(value)) === key));
 }

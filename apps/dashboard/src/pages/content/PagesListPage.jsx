@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from "react";
 import { useNavigate, useParams } from "react-router-dom";
-import { Edit3, Eye, Copy, Search, FileText, Trash2, Globe, Plus, RefreshCw } from "lucide-react";
+import { Edit3, Eye, Copy, Search, FileText, Trash2, Globe, Plus, RefreshCw, Settings } from "lucide-react";
 import { usePages } from "../../hooks/usePages";
 import { useLocale } from "../../hooks/useLocale";
 import { useWebsites } from "../../hooks/useWebsites";
@@ -14,6 +14,7 @@ import Modal from "../../components/ui/Modal";
 import Input from "../../components/ui/Input";
 import { useAuth } from "../../hooks/useAuth";
 import { normalizePageSlug, pageRouteExists } from "../../services/pageCreationUtils";
+import { pageService } from "../../services/pageService";
 import { isMonkeyTribeWebsite, monkeyTribePublicRoutes, MONKEY_TRIBE_COURSE_TEMPLATES } from "../../services/monkeyTribeRoutes";
 
 export function PagesListPage() {
@@ -33,6 +34,37 @@ export function PagesListPage() {
   const [copySlug, setCopySlug] = useState("");
   const [copyError, setCopyError] = useState("");
   const [copying, setCopying] = useState(false);
+  const [pageDetails, setPageDetails] = useState(null);
+  const [detailsError, setDetailsError] = useState("");
+  const [savingDetails, setSavingDetails] = useState(false);
+
+  const openPageDetails = (page) => {
+    const route = page.route || (page.slug === "home" ? "/" : `/${page.slug || ""}`);
+    setDetailsError("");
+    setPageDetails({
+      id: page.id,
+      route,
+      imported: page.isImported || page.source === "imported",
+      title: page.locales?.[activeLocale]?.title || page.title || "",
+      slug: route === "/" ? "home" : route.replace(/^\/+/, "")
+    });
+  };
+
+  const savePageDetails = async (event) => {
+    event.preventDefault();
+    if (savingDetails) return;
+    setSavingDetails(true);
+    setDetailsError("");
+    try {
+      await pageService.updatePageDetails(websiteId, pageDetails.id, activeLocale || "en", pageDetails);
+      setPageDetails(null);
+      await fetchPages(websiteId);
+    } catch (error) {
+      setDetailsError(error.message || "The page details could not be saved.");
+    } finally {
+      setSavingDetails(false);
+    }
+  };
 
   const openDuplicate = (page) => {
     const title = page.locales?.[activeLocale]?.title || page.title || "Untitled Page";
@@ -386,6 +418,15 @@ export function PagesListPage() {
                     </button>
 
                     <button
+                      onClick={() => openPageDetails(page)}
+                      className="p-1.5 rounded-lg hover:bg-blue-500/10 text-admin-secondary hover:text-blue-400 transition-colors cursor-pointer"
+                      title={`Edit name and URL for ${displayTitle}`}
+                      aria-label={`Edit name and URL for ${displayTitle}`}
+                    >
+                      <Settings className="w-4 h-4" />
+                    </button>
+
+                    <button
                       onClick={() => openDuplicate(page)}
                       className="p-1.5 rounded-lg hover:bg-blue-500/10 text-admin-secondary hover:text-blue-400 transition-colors cursor-pointer"
                       title={`Duplicate ${displayTitle}`}
@@ -409,6 +450,26 @@ export function PagesListPage() {
           })}
         </Table>
       )}
+
+      <Modal isOpen={Boolean(pageDetails)} onClose={() => { if (!savingDetails) setPageDetails(null); }} title="Edit name and URL">
+        {pageDetails && (
+          <form onSubmit={savePageDetails} className="space-y-4">
+            <Input label="Page name" value={pageDetails.title} onChange={(event) =>
+              setPageDetails({ ...pageDetails, title: event.target.value })} required autoFocus disabled={savingDetails} />
+            <Input label="URL path" value={pageDetails.route === "/" ? "/" : pageDetails.slug} onChange={(event) =>
+              setPageDetails({ ...pageDetails, slug: event.target.value })} required disabled={savingDetails || pageDetails.route === "/"} />
+            {pageDetails.route === "/" && <p className="text-xs text-admin-secondary">The homepage uses the root URL.</p>}
+            {pageDetails.imported && pageDetails.route !== "/" && (
+              <p className="text-xs text-admin-secondary">The new URL uses the original page from your site. cPanel and SFTP sites need the updated live publishing bridge.</p>
+            )}
+            {detailsError && <p role="alert" className="text-sm text-admin-danger">{detailsError}</p>}
+            <div className="flex justify-end gap-3">
+              <Button variant="secondary" disabled={savingDetails} onClick={() => setPageDetails(null)}>Cancel</Button>
+              <Button type="submit" loading={savingDetails}>Save changes</Button>
+            </div>
+          </form>
+        )}
+      </Modal>
 
       <Modal isOpen={creatingCourse || Boolean(copyPage)} onClose={() => { if (!copying) closeCreation(); }} title={creatingCourse ? "New Course" : "Duplicate Page"} role="dialog" aria-modal="true" aria-label={creatingCourse ? "New Course" : "Duplicate Page"}>
         <form onSubmit={handleDuplicate} className="space-y-4">

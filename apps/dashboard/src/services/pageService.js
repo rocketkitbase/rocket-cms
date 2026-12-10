@@ -18,6 +18,7 @@ import {
   clonePageLocales,
   resolveCreationLayout,
   pageRouteExists,
+  normalizePageSlug,
   resolvePageKey
 } from "./pageCreationUtils";
 
@@ -134,6 +135,67 @@ export function createPageDeletionUpdates(websiteId, pageId, page, deletedAt = D
 }
 
 export const pageService = {
+  async updatePageDetails(websiteId, pageId, locale, { title, slug }) {
+    const pages = await this.getAll(websiteId);
+    const page = pages.find(({ id }) => id === pageId);
+    if (!page) throw new Error("Page not found.");
+
+    title = title.trim();
+    slug = normalizePageSlug(slug);
+    if (!title || !slug) throw new Error("Enter a page name and URL slug.");
+
+    const oldKey = resolvePageKey(page);
+    const newKey = oldKey === "home" ? oldKey : slug;
+    const routeChanged = oldKey !== newKey;
+    if (routeChanged && (newKey === "home" || pageRouteExists(pages.filter(({ id }) => id !== pageId), newKey))) {
+      throw new Error("This URL is already in use.");
+    }
+
+    const pagePath = `pages/${websiteId}/${pageId}`;
+    const routeId = page.routeId || oldKey;
+    const registryPath = `${paths.registryRoutes(websiteId)}/${routeId}`;
+    const now = Date.now();
+    const updates = {
+      [`${pagePath}/locales/${locale}/title`]: title,
+      [`${pagePath}/updatedAt`]: now,
+      [`${pagePath}/customPageDetails`]: true
+    };
+    if (locale === "en" || !page.title) {
+      updates[`${pagePath}/title`] = title;
+      updates[`${registryPath}/title`] = title;
+    }
+    if (routeChanged) {
+      const imported = page.isImported || page.source === "imported";
+      const oldRoute = page.route || `/${oldKey}`;
+      const sourceRoute = imported ? page.sourceRoute || oldRoute : null;
+      const route = `/${newKey}`;
+      Object.assign(updates, {
+        [`${pagePath}/route`]: route,
+        [`${pagePath}/routeId`]: routeId,
+        [`${pagePath}/slug`]: newKey,
+        [`${registryPath}/path`]: route,
+        [`${registryPath}/slug`]: newKey
+      });
+      for (const language of new Set([locale, "en", ...Object.keys(page.locales || {})])) {
+        updates[`${pagePath}/locales/${language}/slug`] = newKey;
+      }
+      if (sourceRoute) {
+        updates[`${pagePath}/sourceRoute`] = sourceRoute;
+        updates[`${registryPath}/sourceRoute`] = sourceRoute === route ? null : sourceRoute;
+      }
+      const documentPaths = [paths.contentDraft, paths.contentPublished, paths.registryPageTree];
+      const documents = await Promise.all(documentPaths.map((path) => get(ref(database, path(websiteId, oldKey)))));
+      documents.forEach((snapshot, index) => {
+        const document = snapshot.val();
+        if (document && !document.deleted) {
+          updates[documentPaths[index](websiteId, newKey)] = index === 2
+            ? document : { ...document, id: newKey, slug: newKey };
+        }
+      });
+    }
+    await update(ref(database), updates);
+  },
+
   async markPublished(websiteId, pageId, routeId = "") {
     const publishedAt = Date.now();
     const operations = [

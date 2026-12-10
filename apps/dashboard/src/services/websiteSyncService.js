@@ -257,6 +257,12 @@ export const websiteSyncService = {
           lastSynced: serverTimestamp(),
           updatedAt: serverTimestamp()
         };
+        if (matchedPage.customPageDetails) {
+          delete updates.title;
+          delete updates.slug;
+          delete updates.route;
+          delete updates.routeId;
+        }
 
         if (!matchedPage.locales) {
           updates.locales = {

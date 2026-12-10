@@ -266,7 +266,7 @@ function normalizedLiveOrigin(domain) {
   return url.origin;
 }
 
-export async function verifyExistingLiveRouting(website, { requireAutomaticEditing = false, requireCourseCopy = false, requireCarouselSlides = false, requireCarouselSettings = false, requireCarouselImagePosition = false, requireCarouselVisibility = false, requireElementVisibility = false } = {}) {
+export async function verifyExistingLiveRouting(website, { requireAutomaticEditing = false, requireCourseCopy = false, requireSourceRoute = false, requireCarouselSlides = false, requireCarouselSettings = false, requireCarouselImagePosition = false, requireCarouselVisibility = false, requireElementVisibility = false } = {}) {
   const origin = normalizedLiveOrigin(website?.domain);
   const verificationId = Date.now().toString(36);
   const nestedRoute = new URL(`/reactcms-route-check-${verificationId}`, origin);
@@ -315,6 +315,9 @@ export async function verifyExistingLiveRouting(website, { requireAutomaticEditi
   }
   if (requireCourseCopy && !bootstrapSource.includes("loadCourseTemplateApplication")) {
     throw new Error("Run Set Up Live Publishing in Rocket to enable copied course pages on this website.");
+  }
+  if (requireSourceRoute && !bootstrapSource.includes("registeredRoute?.sourceRoute")) {
+    throw new Error("Run Set Up Live Publishing in Rocket to enable the imported page's new URL.");
   }
   if (requireCarouselSlides && !bootstrapSource.includes("__rcms_auto__carousel_slides")) {
     throw new Error("Run Set Up Live Publishing in Rocket to enable added carousel slides on this website.");
@@ -490,17 +493,22 @@ async function fetchPublishedPage(pageKey) {
   return response.ok ? await response.json() : null;
 }
 
-async function routeExists(pageKey, publishedPage) {
-  if (pageKey === "home" || publishedPage) return true;
-  if (!websiteId || !databaseUrl) return true;
+let startupRoutes;
+async function fetchRegisteredRoutes() {
+  if (!websiteId || !databaseUrl) return null;
   const url = databaseUrl + "/registry/" + encodeURIComponent(websiteId) + "/routes.json";
   const response = await fetch(url, { cache: "no-store" });
-  if (!response.ok) return true;
-  const routes = await response.json();
-  if (!routes || typeof routes !== "object") return false;
+  return response.ok ? await response.json() || {} : null;
+}
+
+async function routeExists(pageKey, publishedPage) {
+  if (pageKey === "home" || publishedPage) return true;
+  const routes = startupRoutes;
+  if (!routes) return true;
   return Object.values(routes).some((route) => {
     const path = String(route?.path || "").replace(/^\\/+|\\/+$/g, "");
-    if (path === pageKey) return true;
+    const sourcePath = String(route?.sourceRoute || "").replace(/^\\/+|\\/+$/g, "");
+    if (path === pageKey || sourcePath === pageKey) return true;
     if (!path.includes("*")) return false;
     const prefix = path.split("*")[0].replace(/\\/+$/, "");
     return !prefix || pageKey === prefix || pageKey.startsWith(prefix + "/");
@@ -726,14 +734,17 @@ function showDeletedPage() {
   root.setAttribute("data-reactcms-deleted-route", "true");
 }
 
-async function loadCourseTemplateApplication(applicationUrl, templateRoute) {
-  if (window.self !== window.top || !/^(www\\.)?monkeytribe\\.in$/.test(location.hostname)
-    || !["/promptx", "/growthx", "/brandx", "/copycraft"].includes(templateRoute)) {
+async function loadCourseTemplateApplication(applicationUrl, templateRoute, sourceRoute) {
+  const validSourceRoute = typeof sourceRoute === "string" && /^\\/(?:[a-z0-9_-]+(?:\\/[a-z0-9_-]+)*)?$/i.test(sourceRoute);
+  const validCourseRoute = /^(www\\.)?monkeytribe\\.in$/.test(location.hostname)
+    && ["/promptx", "/growthx", "/brandx", "/copycraft"].includes(templateRoute);
+  const applicationRoute = validSourceRoute ? sourceRoute : validCourseRoute ? templateRoute : null;
+  if (window.self !== window.top || !applicationRoute || location.pathname === applicationRoute) {
     return import(applicationUrl);
   }
 
   const root = document.getElementById("root");
-  if (!root) throw new Error("The course application root is missing.");
+  if (!root) return import(applicationUrl);
   const originalUrl = location.pathname + location.search + location.hash;
   const originalState = history.state;
   let observer;
@@ -743,14 +754,14 @@ async function loadCourseTemplateApplication(applicationUrl, templateRoute) {
     observer.observe(root, { childList: true });
     timer = window.setTimeout(resolve, 3000);
   });
-  history.replaceState(originalState, "", templateRoute + location.search + location.hash);
+  history.replaceState(originalState, "", applicationRoute + location.search + location.hash);
   try {
     await import(applicationUrl);
     await mounted;
   } finally {
     observer.disconnect();
     window.clearTimeout(timer);
-    if (location.pathname === templateRoute) history.replaceState(originalState, "", originalUrl);
+    if (location.pathname === applicationRoute) history.replaceState(originalState, "", originalUrl);
   }
 }
 
@@ -770,7 +781,10 @@ async function start() {
     && new URLSearchParams(location.search).has("rcms_preview");
   if (websiteId && databaseUrl && !shellPreview) {
     try {
-      page = await fetchPublishedPage(pageKey);
+      [page, startupRoutes] = await Promise.all([
+        fetchPublishedPage(pageKey),
+        pageKey === "home" ? null : fetchRegisteredRoutes().catch(() => null)
+      ]);
       if (page?.deleted === true || !(await routeExists(pageKey, page))) {
         showDeletedPage();
         return;
@@ -782,7 +796,8 @@ async function start() {
   if (window.self === window.top && page?.regions?.__rcms_auto__carousel_settings?.all?.hidden === true) {
     automaticEditing.applyRegions(page.regions);
   }
-  await loadCourseTemplateApplication(new URL(applicationSource, location.origin).href, page?.courseTemplateRoute);
+  const registeredRoute = Object.values(startupRoutes || {}).find((route) => route?.path === "/" + pageKey);
+  await loadCourseTemplateApplication(new URL(applicationSource, location.origin).href, page?.courseTemplateRoute, registeredRoute?.sourceRoute);
   if (window.self === window.top && document.querySelector("script[data-reactcms-route-bootstrap]")
     && /^(www\\.)?monkeytribe\\.in$/.test(location.hostname)) {
     const loadCourses = () => { if (["home", "courses", "register"].includes(routePageKey())) void refreshCourseTracks(); };

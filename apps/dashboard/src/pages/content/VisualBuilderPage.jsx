@@ -3863,7 +3863,7 @@ export function VisualBuilderPage() {
           pageAliases: [pageSyncKey, pageId, selectedPage.routeId, selectedPage.slug, selectedPage.route]
         })
         : [{ websiteId, pageKey: pageSyncKey }];
-      if (automaticContent) {
+      if (automaticContent || selectedPage.sourceRoute) {
         const routing = await sourceProviderService.ensureSpaRouting(sourceWebsite);
         if (!routing.publishedStyleBridgeConfigured) throw new Error("Automatic editing content was saved, but the live hosting bridge could not be installed. Automatic publishing currently requires connected cPanel or SFTP hosting.");
       }
@@ -4177,6 +4177,7 @@ export function VisualBuilderPage() {
           spaRouting = await sourceProviderService.verifyExistingLiveRouting(sourceWebsite, {
             requireAutomaticEditing: Object.keys(publishRegions).some((id) => id.startsWith("__rcms_auto__")),
             requireCourseCopy: Boolean(selectedPage?.courseTemplateRoute),
+            requireSourceRoute: Boolean(selectedPage?.sourceRoute && selectedPage.sourceRoute !== selectedPage.route),
             requireCarouselSlides: Boolean(publishRegions[CAROUSEL_SLIDES_REGION]?.length),
             requireCarouselSettings: Boolean(publishRegions[CAROUSEL_SETTINGS_REGION]),
             requireElementVisibility: Boolean(publishRegions[ELEMENT_VISIBILITY_REGION]),
@@ -4254,6 +4255,9 @@ export function VisualBuilderPage() {
       // also committed to Git, so publish both parts of the same page draft.
       if (isSuperAdmin && selectedPage?.courseTemplateRoute) {
         await sourceProviderService.verifyExistingLiveRouting(sourceWebsite, { requireCourseCopy: true });
+      }
+      if (isSuperAdmin && sourceWebsite && selectedPage?.sourceRoute && selectedPage.sourceRoute !== selectedPage.route) {
+        await sourceProviderService.verifyExistingLiveRouting(sourceWebsite, { requireSourceRoute: true });
       }
       if (isSuperAdmin && sourceWebsite && regionsRef.current[ELEMENT_VISIBILITY_REGION]) {
         await sourceProviderService.verifyExistingLiveRouting(sourceWebsite, { requireElementVisibility: true });

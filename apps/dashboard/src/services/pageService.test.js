@@ -18,8 +18,33 @@ vi.mock("./searchService", () => ({ default: {} }));
 
 import {
   createDeletedPageTombstone,
-  createPageDeletionUpdates
+  createPageDeletionUpdates,
+  pageService
 } from "./pageService";
+import { get, ref, update } from "firebase/database";
+
+describe("page details", () => {
+  it("keeps an imported page's source route and copies its content to the new URL", async () => {
+    vi.mocked(ref).mockImplementation((_database, path) => path);
+    vi.mocked(get).mockImplementation(async (path) => {
+      const value = path === "pages/site" ? {
+        page: { title: "Courses", slug: "courses", route: "/courses", routeId: "courses", isImported: true }
+      } : path.includes("/draft/") ? { title: "Courses", regions: { heading: "Existing content" } } : null;
+      return { exists: () => value !== null, val: () => value };
+    });
+    await pageService.updatePageDetails("site", "page", "en", { title: "Training", slug: "/training" });
+    expect(update).toHaveBeenCalledWith(undefined, expect.objectContaining({
+      "pages/site/page/title": "Training",
+      "pages/site/page/route": "/training",
+      "pages/site/page/sourceRoute": "/courses",
+      "registry/site/routes/courses/path": "/training",
+      "registry/site/routes/courses/sourceRoute": "/courses",
+      "content/site/sync/draft/pages/training": expect.objectContaining({
+        slug: "training", regions: { heading: "Existing content" }
+      })
+    }));
+  });
+});
 
 describe("page deletion cleanup", () => {
   it("cleans content by route slug and leaves a live 404 tombstone", () => {
