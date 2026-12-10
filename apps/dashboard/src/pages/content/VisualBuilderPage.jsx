@@ -103,6 +103,7 @@ const LIVE_FRAME_LOAD_TIMEOUT_MS = 15000;
 const CAROUSEL_SLIDES_REGION = "__rcms_auto__carousel_slides";
 const CAROUSEL_SETTINGS_REGION = "__rcms_auto__carousel_settings";
 const ELEMENT_VISIBILITY_REGION = "__rcms_auto__visibility";
+const ITEM_ORDER_REGION = "__rcms_auto__item_order";
 
 function sourceDraftKey(websiteId, pageId) {
   return `reactcms_source_draft:${websiteId}:${pageId}`;
@@ -402,6 +403,7 @@ function ConnectedSourceWorkspace({
   const carouselSettingsRef = useRef({});
   const [carouselSettings, setCarouselSettings] = useState({});
   const elementVisibilityRef = useRef({});
+  const itemOrderRef = useRef(null);
   const [elementVisibility, setElementVisibility] = useState({});
   const [visibilityTargets, setVisibilityTargets] = useState([]);
   const [visibilityTargetId, setVisibilityTargetId] = useState("");
@@ -658,13 +660,14 @@ function ConnectedSourceWorkspace({
     clearConnectedDraftHydrationTimers();
     connectedDraftHydratedRef.current = false;
     setVisibilityReady(false);
+    itemOrderRef.current = null;
 
     void visualBuilderService.loadSavedDraftRegions(websiteId, pageKey, {
       pageId,
       routeId: page?.routeId,
       slug: page?.slug,
       route: page?.route
-    }, [ELEMENT_VISIBILITY_REGION, ...(pageKey === "home" ? [CAROUSEL_SLIDES_REGION, CAROUSEL_SETTINGS_REGION] : [])])
+    }, [ELEMENT_VISIBILITY_REGION, ITEM_ORDER_REGION, ...(pageKey === "home" ? [CAROUSEL_SLIDES_REGION, CAROUSEL_SETTINGS_REGION] : [])])
       .then((draftRegions) => {
         if (connectedDraftHydrationRunRef.current !== hydrationRun) return;
         let sourceOverrides = {};
@@ -690,6 +693,7 @@ function ConnectedSourceWorkspace({
         const visibility = draftValues.get(ELEMENT_VISIBILITY_REGION) || {};
         elementVisibilityRef.current = visibility;
         setElementVisibility(visibility);
+        itemOrderRef.current = draftValues.get(ITEM_ORDER_REGION) || {};
         setVisibilityReady(true);
         const hydratedSelection = selectedRegionsRef.current.map((region) => (
           draftValues.has(region.regionId)
@@ -705,7 +709,7 @@ function ConnectedSourceWorkspace({
         const broadcastDraft = () => {
           if (connectedDraftHydrationRunRef.current !== hydrationRun) return;
           entries.forEach(([regionId, value]) => {
-            if (regionId === ELEMENT_VISIBILITY_REGION) return;
+            if (regionId === ELEMENT_VISIBILITY_REGION || regionId === ITEM_ORDER_REGION) return;
             sendRuntimeMessage("rcms/v1/field-update", {
               pageId: canvasRuntimePageId || pageKey,
               regionId,
@@ -716,6 +720,11 @@ function ConnectedSourceWorkspace({
             pageId: canvasRuntimePageId || pageKey,
             regionId: ELEMENT_VISIBILITY_REGION,
             value: elementVisibilityRef.current
+          });
+          sendRuntimeMessage("rcms/v1/field-update", {
+            pageId: canvasRuntimePageId || pageKey,
+            regionId: ITEM_ORDER_REGION,
+            value: itemOrderRef.current
           });
         };
         const scheduleBroadcast = (delay, complete = false) => {
@@ -1120,6 +1129,28 @@ function ConnectedSourceWorkspace({
         updateConnectedSelection(nextRegions);
         setConnectedSelectionVersion((version) => version + 1);
         setVisualError("");
+        return;
+      }
+
+      if (!isPreview && message.type === "rcms/v1/item-order-change") {
+        const { group, items } = message.payload || {};
+        const current = itemOrderRef.current;
+        const valid = typeof group === "string" && Array.isArray(items) && items.length > 1
+          && items.every((item) => typeof item === "string");
+        const change = { regionId: ITEM_ORDER_REGION, type: "item-order", pageId: canvasRuntimePageId };
+        if (!current || !valid) {
+          sendRuntimeMessage("rcms/v1/field-update", { ...change, value: current });
+          return;
+        }
+        const id = encodeURIComponent(group).replace(/\./g, "%2E").replace(/~/g, "%7E");
+        const value = { ...current, [id]: { group, items } };
+        const result = onVisualChange({
+          ...change, value, runtimeWebsiteId: message.websiteId || runtimeWebsiteIdFallback,
+          runtimeWebsiteIds: [runtimeWebsiteIdFallback]
+        });
+        if (result?.changed) itemOrderRef.current = value;
+        setVisualError(result?.changed ? "" : result?.error || "The item order could not be saved.");
+        sendRuntimeMessage("rcms/v1/field-update", { ...change, value: itemOrderRef.current });
         return;
       }
 
@@ -2339,6 +2370,9 @@ function ConnectedSourceWorkspace({
         )}
 
         <div className="ml-auto flex items-center gap-3">
+          {workspaceMode === "visual" && !isPreview && (
+            <span className="hidden lg:inline text-[10px] text-slate-400">Press and hold a card to reorder</span>
+          )}
           {workspaceMode === "visual" && device === "custom" && (
             <label className="flex items-center gap-1.5">
               <Ruler className="w-3 h-3 text-slate-600" />
@@ -4171,6 +4205,7 @@ export function VisualBuilderPage() {
         try {
           const draftRegions = await visualBuilderService.loadSavedDraftRegions(websiteId, pageKey, { pageId }, [
             ELEMENT_VISIBILITY_REGION,
+            ITEM_ORDER_REGION,
             ...(pageKey === "home" ? [CAROUSEL_SLIDES_REGION, CAROUSEL_SETTINGS_REGION] : [])
           ]);
           const publishRegions = { ...draftRegions, ...regionsRef.current };
@@ -4181,6 +4216,7 @@ export function VisualBuilderPage() {
             requireCarouselSlides: Boolean(publishRegions[CAROUSEL_SLIDES_REGION]?.length),
             requireCarouselSettings: Boolean(publishRegions[CAROUSEL_SETTINGS_REGION]),
             requireElementVisibility: Boolean(publishRegions[ELEMENT_VISIBILITY_REGION]),
+            requireItemOrder: Boolean(publishRegions[ITEM_ORDER_REGION]),
             requireCarouselVisibility: Object.values(publishRegions[CAROUSEL_SETTINGS_REGION] || {})
               .some((setting) => typeof setting?.hidden === "boolean")
           });
@@ -4261,6 +4297,9 @@ export function VisualBuilderPage() {
       }
       if (isSuperAdmin && sourceWebsite && regionsRef.current[ELEMENT_VISIBILITY_REGION]) {
         await sourceProviderService.verifyExistingLiveRouting(sourceWebsite, { requireElementVisibility: true });
+      }
+      if (isSuperAdmin && sourceWebsite && regionsRef.current[ITEM_ORDER_REGION]) {
+        await sourceProviderService.verifyExistingLiveRouting(sourceWebsite, { requireItemOrder: true });
       }
       if (isSuperAdmin && sourceWebsite && pageKey === "home" && Object.values(
         regionsRef.current[CAROUSEL_SETTINGS_REGION] || {}

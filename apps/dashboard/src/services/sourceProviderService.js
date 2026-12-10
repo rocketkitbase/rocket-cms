@@ -266,7 +266,7 @@ function normalizedLiveOrigin(domain) {
   return url.origin;
 }
 
-export async function verifyExistingLiveRouting(website, { requireAutomaticEditing = false, requireCourseCopy = false, requireSourceRoute = false, requireCarouselSlides = false, requireCarouselSettings = false, requireCarouselImagePosition = false, requireCarouselVisibility = false, requireElementVisibility = false } = {}) {
+export async function verifyExistingLiveRouting(website, { requireAutomaticEditing = false, requireCourseCopy = false, requireSourceRoute = false, requireCarouselSlides = false, requireCarouselSettings = false, requireCarouselImagePosition = false, requireCarouselVisibility = false, requireElementVisibility = false, requireItemOrder = false } = {}) {
   const origin = normalizedLiveOrigin(website?.domain);
   const verificationId = Date.now().toString(36);
   const nestedRoute = new URL(`/reactcms-route-check-${verificationId}`, origin);
@@ -330,6 +330,9 @@ export async function verifyExistingLiveRouting(website, { requireAutomaticEditi
   }
   if (requireElementVisibility && !bootstrapSource.includes("data-rocket-element-hidden")) {
     throw new Error("Run Set Up Live Publishing in Rocket to enable element visibility controls. Your draft is saved.");
+  }
+  if (requireItemOrder && !bootstrapSource.includes("data-rocket-ordered-item")) {
+    throw new Error("Run Set Up Live Publishing in Rocket to enable the new item order. Your draft is saved.");
   }
   if (requireCarouselImagePosition && !bootstrapSource.includes("coordinateSpace")) {
     throw new Error("Run Set Up Live Publishing in Rocket to update banner button positioning. Your draft is saved.");

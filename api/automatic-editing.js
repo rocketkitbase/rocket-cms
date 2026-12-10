@@ -3,7 +3,12 @@ export function installAutomaticEditing(options = {}) {
   const prefix = "__rcms_auto__";
   const visibilityRegion = "__rcms_auto__visibility";
   const hiddenAttribute = "data-rocket-element-hidden";
+  const orderRegion = "__rcms_auto__item_order";
+  const orderProperty = "--rocket-item-order";
   let pickingVisibility = false;
+  let itemDrag;
+  let suppressDragClickUntil = 0;
+  const orderedItems = new Set();
   const values = Object.create(null);
   let editing = !!options.editing;
   let websiteId = "";
@@ -383,8 +388,8 @@ export function installAutomaticEditing(options = {}) {
     const parts = [];
     while (element && element !== document.body) {
       if (stableAnchors) {
-        const attribute = ["data-rcms-node", "id", "data-rocket-slide"].find((name) =>
-          /^[\w:.-]+$/.test(element.getAttribute(name) || ""));
+        const attribute = ["data-rcms-node", "id", "data-rocket-slide", "data-rocket-course"].find((name) =>
+          /^\/?[\w:.-]+$/.test(element.getAttribute(name) || ""));
         if (attribute) {
           const anchor = element.localName + "[" + attribute + "=" + JSON.stringify(element.getAttribute(attribute)) + "]";
           if (document.querySelectorAll(anchor).length === 1) {
@@ -430,6 +435,105 @@ export function installAutomaticEditing(options = {}) {
       if (!hidden.has(element)) element.removeAttribute(hiddenAttribute);
     });
     hidden.forEach((element) => element.setAttribute(hiddenAttribute, ""));
+  }
+  function applyItemOrder(items, animate = false) {
+    const positions = animate ? items.map((item) => item.getBoundingClientRect()) : null;
+    items.forEach((item, index) => {
+      item.setAttribute("data-rocket-ordered-item", "");
+      item.style.setProperty(orderProperty, String(index));
+      orderedItems.add(item);
+    });
+    if (!positions || window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
+    items.forEach((item, index) => {
+      const next = item.getBoundingClientRect();
+      const x = positions[index].left - next.left;
+      const y = positions[index].top - next.top;
+      if (x || y) item.animate?.([{ translate: x + "px " + y + "px" }, { translate: "0px 0px" }], { duration: 160, easing: "ease-out" });
+    });
+  }
+  function layoutItems(group) {
+    return Array.from(group.children).filter((item) => item instanceof HTMLElement
+      && !item.matches("script,style,template,[data-rocket-carousel-hidden]"));
+  }
+  function syncItemOrder() {
+    if (itemDrag?.active) return;
+    orderedItems.forEach((item) => {
+      item.removeAttribute("data-rocket-ordered-item");
+      item.style.removeProperty(orderProperty);
+    });
+    orderedItems.clear();
+    for (const setting of Object.values(values[orderRegion] || {})) {
+      if (!setting || !Array.isArray(setting.items)) continue;
+      try {
+        const group = document.querySelector(setting.group);
+        if (!group || !document.body?.contains(group)) continue;
+        const children = layoutItems(group);
+        const items = new Map(children.map((child) => [selector(child, true), child]));
+        const ranked = new Set(setting.items.map((id) => items.get(id)).filter(Boolean));
+        applyItemOrder([...ranked, ...children.filter((child) => !ranked.has(child))]);
+      } catch { /* The saved group may no longer exist. */ }
+    }
+  }
+  function beginItemHold(target, id, x, y) {
+    if (!editing || pickingVisibility || itemDrag || !target?.closest
+      || target.closest("input,textarea,select,[contenteditable=true],.home-carousel,[data-rcms-node]")) return;
+    const courseCard = target.closest(".our-courses__grid > *");
+    for (let item = courseCard || target.closest("*"); item?.parentElement && item.parentElement !== document.body; item = item.parentElement) {
+      const group = item.parentElement;
+      const children = layoutItems(group);
+      if (children.length < 2 || !children.includes(item) || !/^(inline-)?(grid|flex)$/.test(getComputedStyle(group).display)) continue;
+      const siblings = children.filter((child) => child !== item && child.localName === item.localName
+        && (!item.classList.length || [...item.classList].some((name) => child.classList.contains(name))));
+      if (!siblings.length) continue;
+      const items = children.sort((left, right) => (parseInt(getComputedStyle(left).order, 10) || 0)
+        - (parseInt(getComputedStyle(right).order, 10) || 0));
+      itemDrag = { id, x, y, item, group, items, original: [...items], allowed: new Set(siblings) };
+      itemDrag.timer = window.setTimeout(() => {
+        itemDrag.active = true;
+        item.setAttribute("data-rocket-dragging-item", "");
+        document.documentElement.setAttribute("data-rocket-reordering", "");
+        window.getSelection()?.removeAllRanges();
+      }, 350);
+      return;
+    }
+  }
+  function moveItemHold(id, x, y) {
+    if (!itemDrag || itemDrag.id !== id) return false;
+    if (Math.hypot(x - itemDrag.x, y - itemDrag.y) < 8) return itemDrag.active;
+    if (!itemDrag.active) { finishItemHold(false); return false; }
+    const { item, items, allowed } = itemDrag;
+    const target = items.find((candidate) => {
+      if (!allowed.has(candidate)) return false;
+      const rect = candidate.getBoundingClientRect();
+      return x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom;
+    });
+    itemDrag.x = x;
+    itemDrag.y = y;
+    if (target) {
+      const from = items.indexOf(item);
+      const to = items.indexOf(target);
+      items.splice(from, 1);
+      items.splice(to, 0, item);
+      applyItemOrder(items, true);
+    }
+    return true;
+  }
+  function finishItemHold(commit) {
+    if (!itemDrag) return false;
+    const { timer, active, item, group, items, original } = itemDrag;
+    itemDrag = undefined;
+    window.clearTimeout(timer);
+    if (!active) return false;
+    item.removeAttribute("data-rocket-dragging-item");
+    document.documentElement.removeAttribute("data-rocket-reordering");
+    suppressDragClickUntil = Date.now() + 450;
+    if (commit && group.isConnected && items.every((child) => child.parentElement === group)
+      && items.some((child, index) => child !== original[index])) {
+      send("rcms/v1/item-order-change", { group: selector(group, true), items: items.map((child) => selector(child, true)) });
+    } else {
+      syncItemOrder();
+    }
+    return true;
   }
   function valueOf(element, type) {
     if (type === "image") {
@@ -505,9 +609,10 @@ export function installAutomaticEditing(options = {}) {
       element.setAttribute("data-rcms-label", (element.getAttribute("alt") || element.textContent || type).trim().slice(0, 70));
     });
     Object.keys(values).forEach((id) => {
-      if (id !== visibilityRegion) apply(id, values[id]);
+      if (id !== visibilityRegion && id !== orderRegion) apply(id, values[id]);
     });
     syncVisibility();
+    syncItemOrder();
   }
   function schedule() {
     if (scheduled) return;
@@ -529,19 +634,27 @@ export function installAutomaticEditing(options = {}) {
       document.documentElement.setAttribute("data-rcms-auto-editing", "true");
       schedule();
     }
-    if (message.type === "rcms/v1/exit-edit-mode") { editing = false; pickingVisibility = false; document.documentElement.setAttribute("data-rcms-auto-editing", "false"); schedule(); }
+    if (message.type === "rcms/v1/exit-edit-mode") { editing = false; pickingVisibility = false; finishItemHold(false); document.documentElement.setAttribute("data-rcms-auto-editing", "false"); schedule(); }
     if (message.type === "rcms/v1/pick-visibility-target") {
       pickingVisibility = editing && message.payload?.active === true;
+      if (pickingVisibility) finishItemHold(false);
     }
     if (message.type === "rcms/v1/field-update" && message.payload?.regionId?.startsWith(prefix)) {
       values[message.payload.regionId] = message.payload.value;
       if (message.payload.regionId === visibilityRegion) { syncVisibility(); return; }
+      if (message.payload.regionId === orderRegion) { syncItemOrder(); return; }
       if (message.payload.regionId === carouselRegion || message.payload.regionId === carouselSettingsRegion) { schedule(); return; }
       apply(message.payload.regionId, message.payload.value);
       if (message.payload.regionId.startsWith(prefix)) schedule();
     }
   });
   window.addEventListener("click", (event) => {
+    if (editing && Date.now() < suppressDragClickUntil) {
+      suppressDragClickUntil = 0;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      return;
+    }
     if (!pickingVisibility || !event.target?.closest) return;
     const element = event.target.closest("svg") || event.target;
     if (element === document.body || !document.body.contains(element)) return;
@@ -550,6 +663,50 @@ export function installAutomaticEditing(options = {}) {
     event.stopImmediatePropagation();
     send("rcms/v1/visibility-targets", { visibilityTargets: visibilityTargets(element) });
   }, true);
+  window.addEventListener("pointerdown", (event) => {
+    if (event.button === 0 && event.pointerType !== "touch") {
+      suppressDragClickUntil = 0;
+      beginItemHold(event.target, event.pointerId, event.clientX, event.clientY);
+    }
+  }, true);
+  window.addEventListener("pointermove", (event) => {
+    if (event.pointerType !== "touch" && moveItemHold(event.pointerId, event.clientX, event.clientY)) event.preventDefault();
+  }, true);
+  window.addEventListener("pointerup", (event) => {
+    if (event.pointerType !== "touch" && itemDrag?.id === event.pointerId && finishItemHold(true)) event.preventDefault();
+  }, true);
+  window.addEventListener("pointercancel", (event) => {
+    if (event.pointerType !== "touch" && itemDrag?.id === event.pointerId) finishItemHold(false);
+  }, true);
+  window.addEventListener("blur", () => finishItemHold(false));
+  window.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") finishItemHold(false);
+  }, true);
+  window.addEventListener("dragstart", (event) => {
+    if (itemDrag?.active) event.preventDefault();
+    else finishItemHold(false);
+  }, true);
+  window.addEventListener("contextmenu", (event) => {
+    if (itemDrag?.active) event.preventDefault();
+  }, true);
+  window.addEventListener("touchstart", (event) => {
+    if (event.touches.length !== 1) { finishItemHold(false); return; }
+    suppressDragClickUntil = 0;
+    const touch = event.touches[0];
+    beginItemHold(event.target, touch.identifier, touch.clientX, touch.clientY);
+  }, { capture: true, passive: true });
+  window.addEventListener("touchmove", (event) => {
+    const touch = event.touches[0];
+    if (touch && moveItemHold(touch.identifier, touch.clientX, touch.clientY)) {
+      if (event.cancelable) event.preventDefault();
+      else finishItemHold(false);
+    }
+  }, { capture: true, passive: false });
+  window.addEventListener("touchend", (event) => {
+    if (Array.from(event.changedTouches).some((touch) => touch.identifier === itemDrag?.id)
+      && finishItemHold(true) && event.cancelable) event.preventDefault();
+  }, { capture: true, passive: false });
+  window.addEventListener("touchcancel", () => finishItemHold(false), true);
   document.addEventListener("click", (event) => {
     if (editing && event.target.closest?.("[data-rocket-slide-button]")) {
       event.preventDefault(); event.stopImmediatePropagation();
@@ -637,6 +794,9 @@ export function installAutomaticEditing(options = {}) {
     const carouselVisibilityStyle = document.createElement("style");
     carouselVisibilityStyle.textContent = "[" + hiddenAttribute + "],.home-carousel[data-rocket-carousel-hidden],html[data-rocket-hide-all-banners] .home-carousel{display:none!important}";
     document.head.appendChild(carouselVisibilityStyle);
+    const orderStyle = document.createElement("style");
+    orderStyle.textContent = "[data-rocket-ordered-item]{order:var(--rocket-item-order)!important}[data-rocket-reordering],[data-rocket-reordering] *{cursor:grabbing!important;user-select:none!important}[data-rocket-dragging-item]{outline:3px solid #60a5fa!important;outline-offset:-3px;z-index:1}";
+    document.head.appendChild(orderStyle);
     if (options.preview) {
       const style = document.createElement("style");
       style.textContent = 'html[data-rcms-auto-editing="true"] [data-rcms-region^="__rcms_auto__"]:hover{outline:2px solid #ef4444!important;outline-offset:2px;cursor:pointer!important}';
@@ -658,6 +818,6 @@ export function installAutomaticEditing(options = {}) {
       document.documentElement.toggleAttribute("data-rocket-hide-all-banners", values[carouselSettingsRegion]?.all?.hidden === true);
       discover();
     },
-    destroy() { observer?.disconnect(); window.clearTimeout(timer); window.clearInterval(carouselTimer); document.removeEventListener("DOMContentLoaded", start); }
+    destroy() { finishItemHold(false); observer?.disconnect(); window.clearTimeout(timer); window.clearInterval(carouselTimer); document.removeEventListener("DOMContentLoaded", start); }
   };
 }

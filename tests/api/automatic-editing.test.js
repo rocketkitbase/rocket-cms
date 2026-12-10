@@ -14,6 +14,39 @@ function setup(html, options = {}) {
   return { bridge, window: dom.window, document: dom.window.document };
 }
 describe("automatic connected website editing", () => {
+  it("moves a held grid card into its sibling's slot and reapplies saved order", async () => {
+    const { bridge, window, document } = setup(
+      '<div id="cards" style="display:grid"><article class="card">Purple</article><article class="card">Green</article></div>',
+      { preview: true, editing: true }
+    );
+    const [purple, green] = document.querySelectorAll(".card");
+    [purple, green].forEach((card, index) => {
+      card.getBoundingClientRect = () => ({ left: index * 100, right: (index + 1) * 100, top: 0, bottom: 80 });
+    });
+    const pointer = (target, type, x) => {
+      const event = new window.MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: 30 });
+      Object.defineProperty(event, "pointerId", { value: 1 });
+      target.dispatchEvent(event);
+    };
+    const orderChange = new Promise((resolve) => {
+      window.addEventListener("message", (event) => {
+        if (event.data?.type === "rcms/v1/item-order-change") resolve(event.data.payload);
+      });
+    });
+    pointer(green, "pointerdown", 150);
+    await new Promise((resolve) => setTimeout(resolve, 380));
+    pointer(green, "pointermove", 50);
+    expect(green.style.getPropertyValue("--rocket-item-order")).toBe("0");
+    expect(purple.style.getPropertyValue("--rocket-item-order")).toBe("1");
+    pointer(green, "pointerup", 50);
+    const order = await orderChange;
+    bridge.applyRegions({});
+    expect(green.hasAttribute("data-rocket-ordered-item")).toBe(false);
+    bridge.applyRegions({ __rcms_auto__item_order: { cards: order } });
+    expect(green.style.getPropertyValue("--rocket-item-order")).toBe("0");
+    expect(purple.style.getPropertyValue("--rocket-item-order")).toBe("1");
+    expect(document.querySelector(".card")).toBe(purple);
+  });
   it("picks an arbitrary wrapper, hides a nested header button and restores both", async () => {
     const { bridge, window, document } = setup(
       '<header><div class="actions"><button id="register">Register</button><a href="/courses">Courses</a></div></header>',
