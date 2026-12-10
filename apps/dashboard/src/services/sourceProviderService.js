@@ -806,9 +806,13 @@ function preloadPublishedRegions(pageKey, regions) {
   }
 }
 
-function waitForPageRender() {
+function waitForPageRender(pageKey) {
   const root = document.getElementById("root");
-  const hasContent = () => root.childElementCount > 0 || root.textContent.trim() !== "";
+  const monkeyTribeInnerPage = pageKey !== "home" && /^(www\\.)?monkeytribe\\.in$/.test(location.hostname);
+  const hasContent = () => {
+    if (!monkeyTribeInnerPage) return root.childElementCount > 0 || root.textContent.trim() !== "";
+    return !root.querySelector(".home-carousel") && Boolean(root.querySelector("h1, main section, article"));
+  };
   if (!root || hasContent()) return Promise.resolve();
   return new Promise((resolve, reject) => {
     const observer = new MutationObserver(() => {
@@ -821,7 +825,7 @@ function waitForPageRender() {
       observer.disconnect();
       reject(new Error("The application did not render page content."));
     }, 4500);
-    observer.observe(root, { childList: true });
+    observer.observe(root, { childList: true, subtree: monkeyTribeInnerPage });
   });
 }
 
@@ -884,13 +888,15 @@ async function refreshPublishedPage() {
 }
 
 async function finishPublishedLoad(pageKey, page, version) {
-  await waitForPageRender();
+  await waitForPageRender(pageKey);
   // Let a route's scheduled render commit before applying its published values.
   await new Promise((resolve) => window.requestAnimationFrame(resolve));
   if (version !== navigationVersion) return;
   publishedSignature = pageKey + ":" + JSON.stringify(page?.regions || {});
   hydratePublishedPage(pageKey, page);
   await new Promise((resolve) => window.requestAnimationFrame(resolve));
+  if (version !== navigationVersion) return;
+  await waitForPageRender(pageKey);
   if (version !== navigationVersion) return;
   automaticEditing.applyRegions(publishedRegions);
   rewritePublishedRouteLinks();
@@ -988,7 +994,7 @@ function showDeletedPage() {
   root.setAttribute("data-reactcms-deleted-route", "true");
 }
 
-async function loadCourseTemplateApplication(applicationUrl, templateRoute, sourceRoute) {
+async function loadCourseTemplateApplication(applicationUrl, templateRoute, sourceRoute, pageKey) {
   const validSourceRoute = typeof sourceRoute === "string" && /^\\/(?:[a-z0-9_-]+(?:\\/[a-z0-9_-]+)*)?$/i.test(sourceRoute);
   const validCourseRoute = /^(www\\.)?monkeytribe\\.in$/.test(location.hostname)
     && ["/promptx", "/growthx", "/brandx", "/copycraft"].includes(templateRoute);
@@ -1001,20 +1007,12 @@ async function loadCourseTemplateApplication(applicationUrl, templateRoute, sour
   if (!root) return import(applicationUrl);
   const originalUrl = location.pathname + location.search + location.hash;
   const originalState = history.state;
-  let observer;
-  let timer;
-  const mounted = new Promise((resolve) => {
-    observer = new MutationObserver(resolve);
-    observer.observe(root, { childList: true });
-    timer = window.setTimeout(resolve, 3000);
-  });
   history.replaceState(originalState, "", applicationRoute + location.search + location.hash);
   try {
     await import(applicationUrl);
-    await mounted;
+    // The shell can mount the homepage before its router reads the source path.
+    await waitForPageRender(pageKey);
   } finally {
-    observer.disconnect();
-    window.clearTimeout(timer);
     if (location.pathname.replace(/\\/$/, "") === applicationRoute.replace(/\\/$/, "")) {
       history.replaceState(originalState, "", originalUrl);
     }
@@ -1081,7 +1079,7 @@ async function start() {
   }
   const registeredRoute = Object.values(startupRoutes || {}).find((route) => route?.path === "/" + pageKey);
   const sourceRoute = publishedAliasSources.get("/" + pageKey) || registeredRoute?.sourceRoute;
-  await loadCourseTemplateApplication(new URL(applicationSource, location.origin).href, page?.courseTemplateRoute, sourceRoute);
+  await loadCourseTemplateApplication(new URL(applicationSource, location.origin).href, page?.courseTemplateRoute, sourceRoute, pageKey);
   if (window.self === window.top && document.querySelector("script[data-reactcms-route-bootstrap]")
     && /^(www\\.)?monkeytribe\\.in$/.test(location.hostname)) {
     const loadCourses = () => { if (["home", "courses", "register"].includes(routePageKey())) void refreshCourseTracks(); };

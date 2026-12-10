@@ -207,7 +207,7 @@ describe("connected source providers", () => {
       .replaceAll("import(applicationUrl)", "Promise.resolve(window.loadTestApplication())");
     const run = (path) => {
       const { window } = new JSDOM(content, {
-        url: "https://example.com" + path, runScripts: "dangerously", pretendToBeVisual: true
+        url: "https://monkeytribe.in" + path, runScripts: "dangerously", pretendToBeVisual: true
       });
       window.requestAnimationFrame = (callback) => window.setTimeout(callback, 16);
       window.fetch = vi.fn(async (url) => path === "/" && url.endsWith("/routes.json") ? new Promise(() => {}) : ({
@@ -223,7 +223,12 @@ describe("connected source providers", () => {
           window.document.querySelector(".course-card--brandx a").addEventListener("click", window.legacyCourseClick);
           return;
         }
-        window.document.getElementById("root").innerHTML = '<a href="/brandx?course=1#apply">Course</a><a href="https://elsewhere.test/brandx">External</a>';
+        const root = window.document.getElementById("root");
+        root.innerHTML = '<section class="home-carousel">Homepage fallback</section>';
+        window.mountCourse = () => {
+          expect(window.location.pathname).toBe("/brandx");
+          root.innerHTML = '<h1>Tribe Signature</h1><a href="/brandx?course=1#apply">Course</a><a href="https://elsewhere.test/brandx">External</a>';
+        };
         expect(window.location.pathname).toBe("/brandx");
       });
       window.eval(source);
@@ -235,17 +240,22 @@ describe("connected source providers", () => {
     try {
       await vi.waitFor(() => expect(oldPage.replaceTestLocation).toHaveBeenCalledWith("/tribe-signature?utm_source=course#apply"));
       expect(oldPage.loadTestApplication).not.toHaveBeenCalled();
+      await vi.waitFor(() => expect(newPage.document.querySelector(".home-carousel")).not.toBeNull());
+      expect(newPage.document.documentElement.hasAttribute("data-reactcms-page-pending")).toBe(true);
+      expect(newPage.getComputedStyle(newPage.document.getElementById("root")).visibility).toBe("hidden");
+      newPage.mountCourse();
       await vi.waitFor(() => expect(newPage.document.documentElement.hasAttribute("data-reactcms-page-pending")).toBe(false));
       expect(newPage.location.pathname).toBe("/tribe-signature");
-      expect(newPage.document.querySelector("#root a").href).toBe("https://example.com/tribe-signature?course=1#apply");
+      expect(newPage.document.querySelector("h1").textContent).toBe("Tribe Signature");
+      expect(newPage.document.querySelector("#root a").href).toBe("https://monkeytribe.in/tribe-signature?course=1#apply");
       expect(newPage.document.querySelector("#root a + a").href).toBe("https://elsewhere.test/brandx");
       await vi.waitFor(() => expect(home.document.documentElement.hasAttribute("data-reactcms-page-pending")).toBe(false));
       const courseButton = home.document.querySelector(".course-card--brandx a");
-      expect(courseButton.href).toBe("https://example.com/tribe-signature");
+      expect(courseButton.href).toBe("https://monkeytribe.in/tribe-signature");
       // A React render can restore the placeholder before the next rewrite.
       courseButton.setAttribute("href", "#");
       courseButton.dispatchEvent(new home.MouseEvent("click", { bubbles: true, cancelable: true }));
-      expect(home.assignTestLocation).toHaveBeenCalledWith("https://example.com/tribe-signature");
+      expect(home.assignTestLocation).toHaveBeenCalledWith("https://monkeytribe.in/tribe-signature");
       expect(home.legacyCourseClick).not.toHaveBeenCalled();
       expect(home.document.querySelector(".course-card--copycraft a").getAttribute("href")).toBe("#");
     } finally {
