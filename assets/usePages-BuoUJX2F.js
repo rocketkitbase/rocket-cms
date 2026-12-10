@@ -1,0 +1,1 @@
+import{A as e}from"./index-arqcjkdc.js";function t(){return e()}export{t};

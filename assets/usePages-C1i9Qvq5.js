@@ -1,1 +1,0 @@
-import{A as e}from"./index-G_L3CvpK.js";function t(){return e()}export{t};
