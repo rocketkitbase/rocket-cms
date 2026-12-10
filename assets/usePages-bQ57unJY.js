@@ -1,1 +1,0 @@
-import{k as e}from"./index-CZdS-nZZ.js";function t(){return e()}export{t};

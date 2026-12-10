@@ -1,0 +1,1 @@
+import{k as e}from"./index-BA9_eMTG.js";function t(){return e()}export{t};
