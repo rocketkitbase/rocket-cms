@@ -212,8 +212,38 @@ export function versionLocalBuildAssets(html, version = Date.now()) {
   };
 }
 
-export function ensureSpaHtaccess(existingContent = "") {
+const REDIRECTS_START = "# BEGIN ReactCMS Published URL Redirects";
+const REDIRECTS_END = "# END ReactCMS Published URL Redirects";
+
+function publishedUrlRedirects(pages, publishingPageId) {
+  if (!Array.isArray(pages)) return undefined;
+  const safePath = (path) => typeof path === "string" && /^\/[a-z0-9_-]+(?:\/[a-z0-9_-]+)*\/?$/i.test(path);
+  const redirects = new Map();
+  for (const page of pages) {
+    if ((page.status !== "published" && page.id !== publishingPageId)
+      || !safePath(page.sourceRoute) || !safePath(page.route)) continue;
+    const sourceRoute = page.sourceRoute.replace(/\/$/, "");
+    const path = page.route.replace(/\/$/, "");
+    if (sourceRoute !== path) redirects.set(sourceRoute, { sourceRoute, path, published: true, cmsAlias: true });
+  }
+  return [...redirects.values()].sort((left, right) => left.sourceRoute.localeCompare(right.sourceRoute));
+}
+
+export function ensureSpaHtaccess(existingContent = "", redirects) {
   const content = String(existingContent || "");
+  let base = content;
+  if (redirects) {
+    const generated = new RegExp(REDIRECTS_START + "\\r?\\n[\\s\\S]*?" + REDIRECTS_END + "(?:\\r?\\n){0,2}", "g");
+    base = content.replace(generated, "");
+    if (redirects.length) {
+      const rules = redirects.map(({ sourceRoute, path }) => (
+        // Keep the original application route available to the editor.
+        "  RewriteCond %{QUERY_STRING} !(^|&)rcms_(edit|preview)=1(&|$)\n"
+        + `  RewriteRule ^${sourceRoute.slice(1)}/?$ ${path} [R=302,L]`
+      ));
+      base = [REDIRECTS_START, "<IfModule mod_rewrite.c>", "  RewriteEngine On", ...rules, "</IfModule>", REDIRECTS_END, "", base].join("\n");
+    }
+  }
   // Serve CMS page directories before an existing SPA catch-all can rewrite
   // their URLs to the original application. Preserve the site's other rules.
   const pageRule = "RewriteRule ^(.+?)/?$ $1/index.html [L]";
@@ -224,18 +254,21 @@ export function ensureSpaHtaccess(existingContent = "") {
   ${pageRule}
 </IfModule>
 `;
-  const hasPageRule = content.includes(pageRule);
-  const routedContent = hasPageRule ? content : `${pageBlock}\n${content}`;
+  const hasPageRule = base.includes(pageRule);
+  // Keep redirects ahead of both the static-page and SPA rewrite blocks.
+  const redirectsEnd = base.indexOf(REDIRECTS_END);
+  const insertAt = redirectsEnd === -1 ? 0 : redirectsEnd + REDIRECTS_END.length + 2;
+  const routedContent = hasPageRule ? base : `${base.slice(0, insertAt)}${pageBlock}\n${base.slice(insertAt)}`;
   if (
-    content.includes("RewriteEngine On")
+    base.includes("RewriteEngine On")
     && (
-      content.includes("RewriteRule . /index.html")
-      || content.includes("RewriteRule ^ index.html")
-      || content.includes("RewriteRule . index.html")
-      || content.includes("RewriteRule ^/ index.html")
+      base.includes("RewriteRule . /index.html")
+      || base.includes("RewriteRule ^ index.html")
+      || base.includes("RewriteRule . index.html")
+      || base.includes("RewriteRule ^/ index.html")
     )
   ) {
-    return { content: routedContent, changed: !hasPageRule };
+    return { content: routedContent, changed: routedContent !== content };
   }
 
   const spaBlock = `# ReactCMS SPA Routing
@@ -264,6 +297,21 @@ function normalizedLiveOrigin(domain) {
     throw new Error("The connected website must use HTTPS before its live routes can be verified.");
   }
   return url.origin;
+}
+
+export async function verifyPublishedUrlRedirect(website, page) {
+  const [redirect] = publishedUrlRedirects([page], page.id);
+  if (!redirect) return;
+  const origin = normalizedLiveOrigin(website.domain);
+  const source = new URL(redirect.sourceRoute, origin);
+  source.searchParams.set("rcms_verify", String(Date.now()));
+  const response = await fetch(`/api/live-preview?probe=${encodeURIComponent(source.href)}`, { cache: "no-store" });
+  const result = await response.json().catch(() => null);
+  const finalUrl = result?.url ? new URL(result.url) : null;
+  if (!response.ok || !result?.ok || finalUrl?.hostname.replace(/^www\./, "") !== source.hostname.replace(/^www\./, "")
+    || finalUrl.pathname.replace(/\/$/, "") !== redirect.path) {
+    throw new Error(`Hosting still serves ${redirect.sourceRoute} without redirecting to ${redirect.path}.`);
+  }
 }
 
 export async function verifyExistingLiveRouting(website, { requireAutomaticEditing = false, requireCourseCopy = false, requireSourceRoute = false, requireCarouselSlides = false, requireCarouselSettings = false, requireCarouselImagePosition = false, requireCarouselVisibility = false, requireElementVisibility = false, requireItemOrder = false } = {}) {
@@ -441,7 +489,8 @@ export function ensureRouteDeletionBootstrapHtml(
   existingContent,
   websiteId,
   databaseUrl = DEFAULT_FIREBASE_DATABASE_URL,
-  bootstrapVersion = ""
+  bootstrapVersion = "",
+  redirects
 ) {
   const content = String(existingContent || "");
   const modulePattern = /<script\b(?=[^>]*\btype=["']module["'])(?=[^>]*\bsrc=["'][^"']+["'])[^>]*>\s*<\/script>/gi;
@@ -472,6 +521,9 @@ export function ensureRouteDeletionBootstrapHtml(
   const bootstrapSource = version
     ? `/${ROUTE_BOOTSTRAP_PATH}?rcms=${encodeURIComponent(version)}`
     : decodeHtmlAttribute(currentBootstrapSource) || `/${ROUTE_BOOTSTRAP_PATH}`;
+  const redirectsAttribute = redirects === undefined
+    ? existingBootstrap?.[0].match(/\sdata-reactcms-route-redirects=["']([^"']+)["']/i)?.[0] || ""
+    : redirects.length ? ` data-reactcms-route-redirects="${escapeHtmlAttribute(JSON.stringify(redirects))}"` : "";
 
   const replacement = [
     '<script type="module"',
@@ -480,6 +532,7 @@ export function ensureRouteDeletionBootstrapHtml(
     ` data-reactcms-app="${escapeHtmlAttribute(applicationSource)}"`,
     ` data-reactcms-website="${escapeHtmlAttribute(websiteId)}"`,
     ` data-reactcms-database="${escapeHtmlAttribute(String(databaseUrl).replace(/\/$/, ""))}"`,
+    redirectsAttribute,
     '></script>'
   ].join("");
   const start = applicationScript.index;
@@ -1045,7 +1098,19 @@ async function start() {
         fetchRegisteredRoutes().catch(() => null)
       ]);
       if (isPublicPage) {
-        loadPublishedRouteAliases(startupRoutes);
+        const routes = Object.values(startupRoutes || {});
+        const hostedRedirects = JSON.parse(bootstrap.dataset.reactcmsRouteRedirects || "[]");
+        loadPublishedRouteAliases([
+          ...routes.filter((route) => !route?.cmsAlias),
+          ...hostedRedirects,
+          ...routes.filter((route) => route?.cmsAlias)
+        ]);
+        for (const redirect of hostedRedirects) {
+          const current = publishedRouteAliases.get(redirect.sourceRoute);
+          if (current && current !== redirect.path && !publishedAliasSources.has(redirect.path)) {
+            publishedRouteAliases.set(redirect.path, current);
+          }
+        }
         if (redirectPublishedSourceRoute()) return;
       }
       if (page?.deleted === true || !(await routeExists(pageKey, page))) {
@@ -1439,9 +1504,12 @@ export const sourceProviderService = {
       }
     }
 
+    const redirects = usesHtaccess ? publishedUrlRedirects(options.routePages, options.publishingPageId) : undefined;
     const result = usesVercelConfig
       ? ensureVercelSpaConfig(currentContent)
-      : ensureSpaHtaccess(currentContent);
+      : ensureSpaHtaccess(currentContent, redirects);
+    const installLiveBridge = () => this.ensureRouteDeletionGuard(website, redirects);
+    const installedBridge = website?.id && redirects?.length ? await installLiveBridge() : null;
     let writeResult = null;
     if (result.changed) {
       writeResult = await this.writeFile(
@@ -1461,7 +1529,7 @@ export const sourceProviderService = {
     }
 
     const deletionGuard = usesHtaccess && website?.id
-      ? await this.ensureRouteDeletionGuard(website)
+      ? installedBridge || await installLiveBridge()
       : { changed: false, configured: false };
 
     return {
@@ -1478,7 +1546,7 @@ export const sourceProviderService = {
     };
   },
 
-  async ensureRouteDeletionGuard(website) {
+  async ensureRouteDeletionGuard(website, redirects) {
     if (!website?.id) {
       return { changed: false, configured: false, reason: "website-id-unavailable" };
     }
@@ -1500,7 +1568,8 @@ export const sourceProviderService = {
       indexFile?.content,
       website.id,
       DEFAULT_FIREBASE_DATABASE_URL,
-      bootstrapChanged || !hasVersionedBootstrap ? Date.now() : ""
+      bootstrapChanged || !hasVersionedBootstrap ? Date.now() : "",
+      redirects
     );
 
     let changed = false;

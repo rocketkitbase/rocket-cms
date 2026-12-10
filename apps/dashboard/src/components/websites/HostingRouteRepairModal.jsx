@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import { Route, Server } from "lucide-react";
 import sourceCredentialService from "../../services/sourceCredentialService";
 import sourceProviderService from "../../services/sourceProviderService";
+import { pageService } from "../../services/pageService";
 import { Button } from "../ui/Button";
 import { Input } from "../ui/Input";
 import { Modal } from "../ui/Modal";
@@ -87,10 +88,11 @@ export function HostingRouteRepairModal({ isOpen, onClose, website, onRepaired, 
         await onRepaired?.({ connection });
         return;
       }
+      const routePages = await pageService.getAll(website.id);
       const routing = await sourceProviderService.ensureSpaRouting({
         ...website,
         connection
-      });
+      }, { routePages });
       const liveProbe = await sourceProviderService.verifyExistingLiveRouting(
         { ...website, connection },
         { requireAutomaticEditing: true }

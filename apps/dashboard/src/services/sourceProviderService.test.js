@@ -10,6 +10,7 @@ import sourceProviderService, {
   parseReactCmsGitContent,
   routeDeletionBootstrapSource,
   verifyExistingLiveRouting,
+  verifyPublishedUrlRedirect,
   verifyLiveNativePage,
   versionLocalBuildAssets
 } from "./sourceProviderService";
@@ -196,16 +197,12 @@ describe("connected source providers", () => {
   });
 
   it("redirects the old imported URL and renders its application at the published URL", async () => {
+    const redirect = { sourceRoute: "/brandx", path: "/tribe-signature", published: true, cmsAlias: true };
     const { content } = ensureRouteDeletionBootstrapHtml(
       '<html><head></head><body><div id="root"></div><script type="module" src="/app.js"></script></body></html>',
-      "site", "https://data.example.com"
+      "site", "https://data.example.com", "", [redirect]
     );
-    const routes = {
-      brandx: { path: "/brandx", title: "BrandX" },
-      __rcms_alias_brandx: {
-        sourceRoute: "/brandx", path: "/tribe-signature", published: true, cmsAlias: true
-      }
-    };
+    const routes = { brandx: { path: "/brandx", title: "BrandX" } };
     const source = routeDeletionBootstrapSource()
       .replace("location.replace(destination + location.search + location.hash)", "window.replaceTestLocation(destination + location.search + location.hash)")
       .replaceAll("import(applicationUrl)", "Promise.resolve(window.loadTestApplication())");
@@ -239,6 +236,32 @@ describe("connected source providers", () => {
       oldPage.close();
       newPage.close();
     }
+  });
+
+  it("writes the renamed URL ahead of existing Apache rewrites and preserves the editor route", () => {
+    const original = "RewriteEngine On\nRewriteRule . /index.html [L]\n";
+    const redirects = [{ sourceRoute: "/brandx", path: "/tribe-signature" }];
+    const { content } = ensureSpaHtaccess(original, redirects);
+    const rule = "RewriteRule ^brandx/?$ /tribe-signature [R=302,L]";
+    expect(content).toContain(rule);
+    expect(content).toContain("RewriteCond %{QUERY_STRING} !(^|&)rcms_(edit|preview)=1(&|$)");
+    expect(content.indexOf(rule)).toBeLessThan(content.indexOf("RewriteRule ^(.+?)/?$"));
+    expect(content.indexOf(rule)).toBeLessThan(content.indexOf("RewriteRule . /index.html"));
+    expect(ensureSpaHtaccess(content, redirects).changed).toBe(false);
+    expect(ensureSpaHtaccess(content, []).content).not.toContain(rule);
+  });
+
+  it("checks the final live address after following the old URL", async () => {
+    const site = { domain: "https://example.com" };
+    const page = { id: "course", sourceRoute: "/brandx", route: "/tribe-signature" };
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(jsonResponse({ ok: true, url: "https://example.com/brandx" }))
+      .mockResolvedValueOnce(jsonResponse({ ok: true, url: "https://example.com/tribe-signature?rcms_verify=123" }));
+    vi.stubGlobal("fetch", fetchMock);
+    await expect(verifyPublishedUrlRedirect(site, page)).rejects.toThrow("still serves /brandx");
+    await expect(verifyPublishedUrlRedirect(site, page)).resolves.toBeUndefined();
+    const probe = new URL(fetchMock.mock.calls[0][0], "https://cms.example.com").searchParams.get("probe");
+    expect(new URL(probe).pathname).toBe("/brandx");
   });
 
   it("builds a route guard that checks tombstones before importing the app", () => {

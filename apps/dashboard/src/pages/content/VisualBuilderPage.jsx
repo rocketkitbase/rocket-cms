@@ -46,7 +46,7 @@ import revisionService from "../../services/revisionService";
 import themeService from "../../services/themeService";
 import websiteService from "../../services/websiteService";
 import sourceCredentialService from "../../services/sourceCredentialService";
-import sourceProviderService from "../../services/sourceProviderService";
+import sourceProviderService, { verifyPublishedUrlRedirect } from "../../services/sourceProviderService";
 import { mergeReactCmsGitContent, verifyLiveNativePage } from "../../services/sourceProviderService";
 import registryService from "../../services/registryService";
 import pageService from "../../services/pageService";
@@ -3898,13 +3898,19 @@ export function VisualBuilderPage() {
         })
         : [{ websiteId, pageKey: pageSyncKey }];
       if (automaticContent || selectedPage.sourceRoute) {
-        const routing = await sourceProviderService.ensureSpaRouting(sourceWebsite);
+        const routing = await sourceProviderService.ensureSpaRouting(sourceWebsite, {
+          routePages: directHostingProvider ? await pageService.getAll(websiteId) : undefined,
+          publishingPageId: pageId
+        });
         if (!routing.publishedStyleBridgeConfigured) throw new Error("Automatic editing content was saved, but the live hosting bridge could not be installed. Automatic publishing currently requires connected cPanel or SFTP hosting.");
       }
       const publishedDrafts = await Promise.all(publishTargets.map((target) => (
         contentSyncService.publishDraft(target.websiteId, target.pageKey)
       )));
       const contentPublished = publishedDrafts.some(Boolean);
+      if (directHostingProvider && selectedPage.sourceRoute) {
+        await verifyPublishedUrlRedirect(sourceWebsite, selectedPage);
+      }
       const publishedAt = await pageService.markPublished(
         websiteId,
         pageId,
@@ -4231,7 +4237,10 @@ export function VisualBuilderPage() {
         // merely because the already-configured routing file cannot be checked.
         try {
           spaRouting = await sourceProviderService.ensureSpaRouting(sourceWebsite, {
-            skipIfCredentialsUnavailable: true
+            skipIfCredentialsUnavailable: true,
+            routePages: ["cpanel", "sftp"].includes(sourceWebsite.connection?.provider)
+              ? await pageService.getAll(websiteId) : undefined,
+            publishingPageId: pageId
           });
         } catch (routingError) {
           // Hosting repair is independent from the Firebase content publish.
