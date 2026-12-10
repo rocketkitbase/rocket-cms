@@ -1,0 +1,1 @@
+import{A as e}from"./index-CZHPB6cX.js";function t(){return e()}export{t};
