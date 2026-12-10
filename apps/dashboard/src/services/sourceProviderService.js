@@ -633,6 +633,19 @@ function loadPublishedRouteAliases(routes) {
 function publishedRouteLink(anchor) {
   if (!anchor?.hasAttribute("href") || anchor.hasAttribute("download")) return null;
   try {
+    // Imported course cards may use href="#" and navigate in an app click handler.
+    if (anchor.getAttribute("href").trim() === "#") {
+      const card = anchor.closest(".course-card__button, .courses-list-card__button")
+        ?.closest(".course-card, .courses-list-card");
+      if (!card) return null;
+      for (const [source, destination] of publishedRouteAliases) {
+        const slug = source.slice(1);
+        if (card.classList.contains("course-card--" + slug) || card.classList.contains("courses-list-card--" + slug)) {
+          return new URL(destination, location.origin);
+        }
+      }
+      return null;
+    }
     const url = new URL(anchor.href, location.href);
     if (url.origin !== location.origin) return null;
     const path = url.pathname.replace(/\\/$/, "");
