@@ -299,6 +299,19 @@ function normalizedLiveOrigin(domain) {
   return url.origin;
 }
 
+export async function readLiveDocumentTitle(website, route, signal) {
+  const target = new URL(normalizedLiveOrigin(website?.domain));
+  target.pathname = route;
+  const params = new URLSearchParams({ target: target.href, route: target.pathname, mode: "preview" });
+  const response = await fetch(`/api/live-preview?${params}`, { cache: "no-store", signal });
+  if (!response.ok) throw new Error("The current browser title could not be read.");
+  const document = new DOMParser().parseFromString(await response.text(), "text/html");
+  return {
+    title: document.title.trim(),
+    usesPublishedTitle: document.querySelector("script[data-reactcms-browser-title]") !== null
+  };
+}
+
 export async function verifyPublishedUrlRedirect(website, page) {
   const [redirect] = publishedUrlRedirects([page], page.id);
   if (!redirect) return;
@@ -498,6 +511,7 @@ export function ensureRouteDeletionBootstrapHtml(
     '<script type="module"',
     ` src="${escapeHtmlAttribute(bootstrapSource)}"`,
     ' data-reactcms-route-bootstrap="true"',
+    ' data-reactcms-browser-title="true"',
     ` data-reactcms-app="${escapeHtmlAttribute(applicationSource)}"`,
     ` data-reactcms-website="${escapeHtmlAttribute(websiteId)}"`,
     ` data-reactcms-database="${escapeHtmlAttribute(String(databaseUrl).replace(/\/$/, ""))}"`,

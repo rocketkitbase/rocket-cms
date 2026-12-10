@@ -9,6 +9,7 @@ import sourceProviderService, {
   mergeReactCmsGitContent,
   parseReactCmsGitContent,
   routeDeletionBootstrapSource,
+  readLiveDocumentTitle,
   verifyExistingLiveRouting,
   verifyPublishedUrlRedirect,
   verifyLiveNativePage,
@@ -23,6 +24,21 @@ function jsonResponse(value, status = 200) {
 }
 
 describe("connected source providers", () => {
+  it("reads the live HTML title instead of the page name", async () => {
+    const { window } = new JSDOM();
+    vi.stubGlobal("DOMParser", window.DOMParser);
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(
+      '<title>AI Prompt Engineering Course in Kerala | Monkey Tribe</title><h1>Home</h1>'
+    )));
+    try {
+      await expect(readLiveDocumentTitle({ domain: "https://example.com" }, "/")).resolves.toEqual({
+        title: "AI Prompt Engineering Course in Kerala | Monkey Tribe",
+        usesPublishedTitle: false
+      });
+    } finally {
+      window.close();
+    }
+  });
   it("rejects a matching live page when its menu runtime is stale", async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(
       '<script id="rcms-page-data" type="application/json">{"websiteId":"site","pageKey":"edited"}</script>'

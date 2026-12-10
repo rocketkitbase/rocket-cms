@@ -13,8 +13,10 @@ import ManualRouteImportModal from "../../components/websites/ManualRouteImportM
 import Modal from "../../components/ui/Modal";
 import Input from "../../components/ui/Input";
 import { useAuth } from "../../hooks/useAuth";
-import { normalizePageSlug, pageRouteExists } from "../../services/pageCreationUtils";
+import { normalizePageSlug, pageRouteExists, resolvePageKey } from "../../services/pageCreationUtils";
 import { pageService } from "../../services/pageService";
+import contentSyncService from "../../services/contentSyncService";
+import { readLiveDocumentTitle } from "../../services/sourceProviderService";
 import { isMonkeyTribeWebsite, monkeyTribePublicRoutes, MONKEY_TRIBE_COURSE_TEMPLATES } from "../../services/monkeyTribeRoutes";
 
 export function PagesListPage() {
@@ -37,6 +39,33 @@ export function PagesListPage() {
   const [pageDetails, setPageDetails] = useState(null);
   const [detailsError, setDetailsError] = useState("");
   const [savingDetails, setSavingDetails] = useState(false);
+  const detailsId = pageDetails?.id;
+  const detailsRoute = pageDetails?.route;
+  const detailsDomain = selectedWebsite?.id === websiteId ? selectedWebsite.domain : "";
+
+  useEffect(() => {
+    if (!detailsId || !detailsRoute) return;
+    const controller = new AbortController();
+    const readCurrentTitle = async () => {
+      const [published, live] = await Promise.all([
+        contentSyncService.getPublished(websiteId, resolvePageKey({ route: detailsRoute })),
+        detailsDomain ? readLiveDocumentTitle({ domain: detailsDomain }, detailsRoute, controller.signal) : null
+      ]);
+      const configuredTitle = typeof published?.seo?.metaTitle === "string" ? published.seo.metaTitle.trim() : "";
+      const currentTitle = live ? (live.usesPublishedTitle && configuredTitle) || live.title : configuredTitle;
+      if (controller.signal.aborted) return;
+      setPageDetails((current) => current?.id === detailsId ? {
+        ...current,
+        currentTitle,
+        metaTitle: currentTitle && !current.metaTitleEdited ? currentTitle : current.metaTitle
+      } : current);
+    };
+    void readCurrentTitle().catch(() => {
+      if (controller.signal.aborted) return;
+      setPageDetails((current) => current?.id === detailsId ? { ...current, currentTitle: "" } : current);
+    });
+    return () => controller.abort();
+  }, [detailsId, detailsRoute, detailsDomain, websiteId]);
 
   const openPageDetails = (page) => {
     const route = page.route || (page.slug === "home" ? "/" : `/${page.slug || ""}`);
@@ -460,8 +489,13 @@ export function PagesListPage() {
           <form onSubmit={savePageDetails} className="space-y-4">
             <Input label="Page name" value={pageDetails.title} onChange={(event) =>
               setPageDetails({ ...pageDetails, title: event.target.value })} required autoFocus disabled={savingDetails} />
-            <Input label="Browser title" value={pageDetails.metaTitle} onChange={(event) =>
-              setPageDetails({ ...pageDetails, metaTitle: event.target.value, metaTitleEdited: true })} disabled={savingDetails} />
+            <p className="text-xs text-admin-secondary" aria-live="polite">
+              {pageDetails.currentTitle === undefined ? "Reading the current browser title…" : pageDetails.currentTitle
+                ? <>Current browser title <span className="font-semibold text-admin-text">{pageDetails.currentTitle}</span></>
+                : "The current browser title is unavailable."}
+            </p>
+            <Input label="Browser title" value={pageDetails.currentTitle === undefined && !pageDetails.metaTitleEdited ? "" : pageDetails.metaTitle}
+              onChange={(event) => setPageDetails({ ...pageDetails, metaTitle: event.target.value, metaTitleEdited: true })} disabled={savingDetails} />
             <p className="text-xs text-admin-secondary">This title appears in the browser tab. Leave it blank to use the website’s default title.</p>
             <Input label="URL path" value={pageDetails.route === "/" ? "/" : pageDetails.slug} onChange={(event) =>
               setPageDetails({ ...pageDetails, slug: event.target.value })} required disabled={savingDetails || pageDetails.route === "/"} />
