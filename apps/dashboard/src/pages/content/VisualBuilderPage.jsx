@@ -1803,7 +1803,23 @@ function ConnectedSourceWorkspace({
             </>
           )}
 
-          {selectedRegion.type === "image" && (
+          {selectedRegion.type === "image" && selectedRegion.inlineIcon && (
+            <div className="space-y-3">
+              <ImagePicker
+                label="Course card icon"
+                value={value?.src || ""}
+                onChange={(url) => updateSelectedField("src", url)}
+                placeholder="Choose, upload, or enter an icon URL"
+              />
+              {value?.src && (
+                <Button variant="secondary" size="xs" onClick={() => updateSelectedField("src", "")}>
+                  Restore original icon
+                </Button>
+              )}
+            </div>
+          )}
+
+          {selectedRegion.type === "image" && !selectedRegion.inlineIcon && (
             <>
               {selectedRegion.carouselSlideId && (
                 <div className="space-y-3 rounded-lg border border-slate-800 p-3">

@@ -572,6 +572,7 @@ export function installAutomaticEditing(options = {}) {
   }
   function valueOf(element, type) {
     if (type === "image") {
+      if (element.localName === "svg") return { src: "", inlineIcon: true };
       let src = element.getAttribute("src") || "";
       try { src = new URL(src, location.href).searchParams.get("asset") || src; } catch {}
       return { src, alt: element.getAttribute("alt") || "" };
@@ -579,6 +580,28 @@ export function installAutomaticEditing(options = {}) {
     if (type === "button") return { text: element.textContent.trim(), url: element.getAttribute("href") || "" };
     if (type === "section") return { background: getComputedStyle(element).backgroundColor };
     return element.textContent;
+  }
+  function applyInlineIcon(element, src) {
+    const existing = element.querySelector(":scope > [data-rocket-icon-image]");
+    let url;
+    try { url = src ? new URL(src, location.href) : null; } catch { return; }
+    if (!url || !["http:", "https:"].includes(url.protocol)) {
+      existing?.remove();
+      element.removeAttribute("data-rocket-icon-replaced");
+      return;
+    }
+    const image = existing || document.createElementNS("http://www.w3.org/2000/svg", "image");
+    const [x, y] = (element.getAttribute("viewBox") || "0 0").trim().split(/[\s,]+/);
+    image.setAttribute("x", x || "0");
+    image.setAttribute("y", y || "0");
+    image.setAttribute("width", "100%");
+    image.setAttribute("height", "100%");
+    if (image.getAttribute("href") !== url.href) image.setAttribute("href", url.href);
+    if (!existing) {
+      image.setAttribute("data-rocket-icon-image", "");
+      element.appendChild(image);
+    }
+    element.setAttribute("data-rocket-icon-replaced", "");
   }
   function apply(id, value) {
     if (!id.startsWith(prefix)) return;
@@ -592,7 +615,10 @@ export function installAutomaticEditing(options = {}) {
       // Preserve nested emphasis, icons, and application-owned elements.
       const walker = document.createTreeWalker(element, 4);
       const nodes = [];
-      while (walker.nextNode()) if (walker.currentNode.textContent.trim()) nodes.push(walker.currentNode);
+      while (walker.nextNode()) {
+        const node = walker.currentNode;
+        if (node.textContent.trim() && !node.parentElement?.closest("svg")) nodes.push(node);
+      }
       if (nodes.length && nodes.map((node) => node.textContent).join("") !== text) {
         nodes[0].textContent = text;
         nodes.slice(1).forEach((node) => { node.textContent = ""; });
@@ -602,6 +628,9 @@ export function installAutomaticEditing(options = {}) {
       if (element.getAttribute("src") !== object.src) element.setAttribute("src", object.src);
       element.removeAttribute("srcset");
       if (typeof object.alt === "string") element.setAttribute("alt", object.alt);
+    }
+    if (element.localName === "svg" && element.getAttribute("data-rcms-type") === "image") {
+      applyInlineIcon(element, object.src);
     }
     if (element.tagName === "A" && typeof object.url === "string" && !/^\s*(javascript|vbscript|data):/i.test(object.url)) element.setAttribute("href", object.url);
     ["color", "fontSize", "fontWeight", "lineHeight", "letterSpacing", "background", "backgroundColor"].forEach((key) => {
@@ -614,6 +643,14 @@ export function installAutomaticEditing(options = {}) {
     scheduled = false;
     syncCarousel();
     syncCourseListings();
+    const courseIcons = new Set();
+    document.querySelectorAll(".course-card, .courses-list-card, .our-courses__grid > article").forEach((card) => {
+      const heading = card.querySelector("h2,h3,h4");
+      const icon = card.querySelector(".course-card__icon svg, .courses-list-card__icon svg")
+        || [...card.querySelectorAll("svg")].find((svg) =>
+          !svg.closest("a,button") && heading && (svg.compareDocumentPosition(heading) & Node.DOCUMENT_POSITION_FOLLOWING));
+      if (icon) courseIcons.add(icon);
+    });
     // Mixed footer copy contains direct text beside links. Expose each plain
     // text run separately so editing it never clears the adjacent link/icon.
     document.querySelectorAll("p,li,div").forEach((element) => {
@@ -629,19 +666,21 @@ export function installAutomaticEditing(options = {}) {
         span.appendChild(node);
       });
     });
-    document.querySelectorAll("h1,h2,h3,h4,h5,h6,p,li,label,a,button,img,section,header,footer,main,span,strong,b,em,i,small").forEach((element) => {
-      if (element.closest("[data-rocket-slide-button],[data-rcms-node],script,style,svg,form,input,textarea,select,[contenteditable=true]")) return;
+    document.querySelectorAll("h1,h2,h3,h4,h5,h6,p,li,label,a,button,img,section,header,footer,main,span,strong,b,em,i,small,.course-card__label,.courses-list-card__label,svg").forEach((element) => {
+      const inlineIcon = courseIcons.has(element);
+      if (element.closest("[data-rocket-slide-button],[data-rcms-node],script,style,form,input,textarea,select,[contenteditable=true]") || (!inlineIcon && element.closest("svg"))) return;
       const existing = element.closest("[data-rcms-region]");
       if (existing && !existing.getAttribute("data-rcms-region").startsWith(prefix)) return;
-      if (!element.matches("img,section,header,footer,main,a,button") && (!element.textContent.trim() || element.querySelector("h1,h2,h3,h4,p,li,a,button,img"))) return;
+      if (!inlineIcon && !element.matches("img,section,header,footer,main,a,button") && (!element.textContent.trim() || element.querySelector("h1,h2,h3,h4,p,li,a,button,img"))) return;
       const customSlide = element.tagName === "IMG" && element.closest("[data-rocket-slide]");
       const id = prefix + encodeURIComponent(customSlide
         ? '[data-rocket-slide="' + customSlide.getAttribute("data-rocket-slide") + '"] img'
         : selector(element));
-      const type = element.matches("img") ? "image" : element.matches("a,button") ? "button" : element.matches("section,header,footer,main") ? "section" : "text";
+      const type = inlineIcon || element.matches("img") ? "image" : element.matches("a,button") ? "button" : element.matches("section,header,footer,main") ? "section" : "text";
       element.setAttribute("data-rcms-region", id);
       element.setAttribute("data-rcms-type", type);
-      element.setAttribute("data-rcms-label", (element.getAttribute("alt") || element.textContent || type).trim().slice(0, 70));
+      element.setAttribute("data-rcms-label", inlineIcon ? "Course card icon" : (element.getAttribute("alt") || element.textContent || type).trim().slice(0, 70));
+      if (inlineIcon && !values[id] && element.hasAttribute("data-rocket-icon-replaced")) applyInlineIcon(element, "");
     });
     Object.keys(values).forEach((id) => {
       if (id !== visibilityRegion && id !== orderRegion) apply(id, values[id]);
@@ -761,13 +800,16 @@ export function installAutomaticEditing(options = {}) {
       return;
     }
     if (!editing) return;
-    const element = event.target.closest?.("[data-rcms-region]");
+    const iconWrapper = event.target.closest?.(".course-card__icon, .courses-list-card__icon");
+    const element = iconWrapper?.querySelector("svg[data-rcms-region]")
+      || event.target.closest?.("[data-rcms-region]");
     const id = element?.getAttribute("data-rcms-region");
     if (!id?.startsWith(prefix)) return;
     event.preventDefault(); event.stopImmediatePropagation();
     const type = element.getAttribute("data-rcms-type");
-    const carouselSlide = type === "image" && carouselOrder.find(({ slide }) => slide.contains(element));
-    send("rcms/v1/region-selected", { regionId: id, type, label: element.getAttribute("data-rcms-label"), value: values[id] ?? valueOf(element, type), visibilityTargets: visibilityTargets(element.closest("a,button") || element), ...(carouselSlide ? { carouselSlideId: carouselSlide.id } : {}), additive: event.ctrlKey || event.metaKey || event.shiftKey });
+    const inlineIcon = type === "image" && element.localName === "svg";
+    const carouselSlide = type === "image" && !inlineIcon && carouselOrder.find(({ slide }) => slide.contains(element));
+    send("rcms/v1/region-selected", { regionId: id, type, inlineIcon, label: element.getAttribute("data-rcms-label"), value: values[id] ?? valueOf(element, type), visibilityTargets: visibilityTargets(element.closest("a,button") || element), ...(carouselSlide ? { carouselSlideId: carouselSlide.id } : {}), additive: event.ctrlKey || event.metaKey || event.shiftKey });
   }, true);
   document.addEventListener("pointerdown", (event) => {
     const link = editing && event.target.closest?.("[data-rocket-slide-button]");
@@ -829,6 +871,9 @@ export function installAutomaticEditing(options = {}) {
     const carouselVisibilityStyle = document.createElement("style");
     carouselVisibilityStyle.textContent = "[" + hiddenAttribute + "],.home-carousel[data-rocket-carousel-hidden],html[data-rocket-hide-all-banners] .home-carousel{display:none!important}";
     document.head.appendChild(carouselVisibilityStyle);
+    const iconStyle = document.createElement("style");
+    iconStyle.textContent = "svg[data-rocket-icon-replaced]>:not([data-rocket-icon-image]){display:none!important}html[data-rcms-auto-editing=true] svg[data-rcms-type=image][data-rcms-region]{pointer-events:auto!important;cursor:pointer}";
+    document.head.appendChild(iconStyle);
     const orderStyle = document.createElement("style");
     orderStyle.textContent = "[data-rocket-order-flow]{display:flex!important;flex-wrap:wrap!important}[data-rocket-order-flow=column]{flex-flow:column nowrap!important}[data-rocket-ordered-item]{order:var(--rocket-item-order)!important}[data-rocket-reordering],[data-rocket-reordering] *{cursor:grabbing!important;user-select:none!important}[data-rocket-dragging-item]{outline:3px solid #60a5fa!important;outline-offset:-3px;z-index:1}";
     document.head.appendChild(orderStyle);

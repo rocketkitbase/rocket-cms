@@ -14,6 +14,37 @@ function setup(html, options = {}) {
   return { bridge, window: dom.window, document: dom.window.document };
 }
 describe("automatic connected website editing", () => {
+  it("edits a course card label and inline icon independently", async () => {
+    const { bridge, window, document } = setup(
+      '<article class="course-card"><div class="course-card__icon"><svg viewBox="0 0 24 24"><path d="M0 0h12"/></svg></div><div class="course-card__label">PromptX</div><h3>AI Prompt Engineering</h3></article>',
+      { editing: true, preview: true }
+    );
+    const label = document.querySelector(".course-card__label");
+    const icon = document.querySelector("svg");
+    const path = icon.querySelector("path");
+    const labelId = label.getAttribute("data-rcms-region");
+    const iconId = icon.getAttribute("data-rcms-region");
+    const selection = new Promise((resolve) => {
+      window.addEventListener("message", (event) => {
+        if (event.data?.type === "rcms/v1/region-selected") resolve(event.data.payload);
+      });
+    });
+    path.dispatchEvent(new window.MouseEvent("click", { bubbles: true, cancelable: true }));
+    expect(await selection).toMatchObject({ regionId: iconId, type: "image", inlineIcon: true });
+    expect(label.getAttribute("data-rcms-type")).toBe("text");
+    bridge.applyRegions({
+      [labelId]: { text: "Tribe Signature" },
+      [iconId]: { src: "/icons/tribe.png", inlineIcon: true }
+    });
+    expect(label.textContent).toBe("Tribe Signature");
+    expect(document.querySelector("h3").textContent).toBe("AI Prompt Engineering");
+    expect(icon.querySelector("image").getAttribute("href")).toBe("https://example.com/icons/tribe.png");
+    expect(icon.hasAttribute("data-rocket-icon-replaced")).toBe(true);
+    bridge.applyRegions({ [iconId]: { src: "", inlineIcon: true } });
+    expect(icon.hasAttribute("data-rocket-icon-replaced")).toBe(false);
+    expect(icon.querySelector("path")).toBe(path);
+    expect(icon.querySelector("image")).toBeNull();
+  });
   it.each(["grid", "block"])("moves a held item within a %s layout and reapplies saved order", async (display) => {
     const { bridge, window, document } = setup(
       `<main id="cards" style="display:${display}"><section class="card" style="display:block">Purple</section><article class="card" style="display:block"><h2>Green</h2></article></main>`,
